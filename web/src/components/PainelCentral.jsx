@@ -44,6 +44,7 @@ import {
     Trash2,
     Navigation,
     Building2,
+    Truck,
 } from 'lucide-react'
 
 const AbaPlantoesTripulacoes = lazy(() => import('./AbaPlantoesTripulacoes'))
@@ -98,6 +99,9 @@ export default function PainelCentral({ perfil }) {
     const [plantoesAtivos, setPlantoesAtivos] = useState([])
     const [instituicoes, setInstituicoes] = useState([])
     const [carregando, setCarregando] = useState(true)
+
+    const [promptOcorrenciaOrfa, setPromptOcorrenciaOrfa] = useState(null)
+    const [viaturaSubstitutaOrfa, setViaturaSubstitutaOrfa] = useState('')
 
     const [rascunhosVtr, setRascunhosVtr] = useState({})
     const [novoPacientePorVtr, setNovoPacientePorVtr] = useState({})
@@ -625,6 +629,70 @@ export default function PainelCentral({ perfil }) {
         if (!ocorrenciaSelecionadaId) return []
         return empenhos.filter((e) => e.ocorrencia_id === ocorrenciaSelecionadaId)
     }, [empenhos, ocorrenciaSelecionadaId])
+
+    const viaturasDisponiveisParaOrfa = useMemo(() => {
+        if (!promptOcorrenciaOrfa) return []
+        const instAlvo = promptOcorrenciaOrfa.instituicaoId || instituicaoId || null
+        const empenhosOcOrfa = empenhos.filter(
+            (e) =>
+                e.ocorrencia_id === promptOcorrenciaOrfa.ocorrenciaId &&
+                !['QTA', 'FINALIZADA', 'CONCLUIDA', 'CANCELADA', 'ENCERRADA'].includes(
+                    (e.status_empenho || '').trim().toUpperCase()
+                )
+        )
+        const prefixosJaNaOc = new Set(
+            empenhosOcOrfa.map((e) => (e.prefixo || '').trim().toUpperCase())
+        )
+
+        return (viaturas || [])
+            .filter((v) => !instAlvo || !v.instituicao_id || v.instituicao_id === instAlvo)
+            .filter((v) => !prefixosJaNaOc.has((v.prefixo || '').trim().toUpperCase()))
+            .sort((a, b) => (a.prefixo || '').localeCompare(b.prefixo || '', 'pt-BR'))
+    }, [promptOcorrenciaOrfa, viaturas, empenhos, instituicaoId])
+
+    async function handleEmpenharViaturaSubstitutaNaOrfa() {
+        if (!podeEditarRadio || !promptOcorrenciaOrfa || !viaturaSubstitutaOrfa) return
+        const prefixoSub = viaturaSubstitutaOrfa.trim().toUpperCase()
+        const vtrSub = viaturas.find((v) => (v.prefixo || '').trim().toUpperCase() === prefixoSub)
+        if (!vtrSub) return
+
+        const ocOrfaObj = ocorrencias.find((o) => o.id === promptOcorrenciaOrfa.ocorrenciaId) || {
+            id: promptOcorrenciaOrfa.ocorrenciaId,
+            numero_ocorrencia: promptOcorrenciaOrfa.numeroOcorrencia,
+            instituicao_id: promptOcorrenciaOrfa.instituicaoId || instituicaoId || null,
+            status_ocorrencia: 'PENDENTE',
+            recursos_solicitados: [],
+        }
+
+        const empsOcOrfa = empenhos.filter((e) => e.ocorrencia_id === ocOrfaObj.id)
+
+        await executarEmpenharViatura({
+            perfil,
+            podeEditarRadio,
+            ocorrenciaSelecionada: ocOrfaObj,
+            empenhosDaOcorrencia: empsOcOrfa,
+            todosEmpenhos: empenhos,
+            ocorrencias,
+            viaturas,
+            viaturaParaEmpenhar: prefixoSub,
+            setViaturaParaEmpenhar: () => {},
+            setEditRadio: () => {},
+            setEditRegulador: () => {},
+            setOcorrencias,
+            setSalvandoSecao,
+            setMensagemModal,
+            horaAtualHhMm,
+            normalizarRecursosSolicitados,
+            carregarTudo,
+            prefixoOverride: prefixoSub,
+        })
+
+        setMensagemModal(
+            `Viatura ${prefixoSub} empenhada na ocorrência #${ocOrfaObj.numero_ocorrencia || 'S/N'}.`
+        )
+        setViaturaSubstitutaOrfa('')
+        setPromptOcorrenciaOrfa(null)
+    }
 
     const pacientesDisponiveisRegulador = useMemo(() => {
         const lista = []
@@ -1730,6 +1798,8 @@ export default function PainelCentral({ perfil }) {
             podeEditarRadio,
             ocorrenciaSelecionada,
             empenhosDaOcorrencia,
+            todosEmpenhos: empenhos,
+            ocorrencias,
             viaturas,
             viaturaParaEmpenhar,
             setViaturaParaEmpenhar,
@@ -1743,6 +1813,12 @@ export default function PainelCentral({ perfil }) {
             carregarTudo,
             prefixoOverride,
             solicitacaoContexto,
+            onEmpenhoConcluido: ({ ocorrenciaAnterior }) => {
+                if (ocorrenciaAnterior?.ocorrenciaId) {
+                    setViaturaSubstitutaOrfa('')
+                    setPromptOcorrenciaOrfa(ocorrenciaAnterior)
+                }
+            },
         })
     }
 
@@ -2271,6 +2347,98 @@ export default function PainelCentral({ perfil }) {
                     </>
                 )}
             </div>
+
+            {/* Prompt pós-empenho para cobrir ocorrência anterior que perdeu recurso */}
+            {promptOcorrenciaOrfa && podeEditarRadio && (
+                <div className="fixed inset-0 z-[70] bg-black/80 flex items-center justify-center p-3">
+                    <div className="bg-qth-card border border-qth-orange rounded-2xl w-full max-w-lg p-4 space-y-4 shadow-2xl">
+                        <div className="flex items-start justify-between gap-2">
+                            <div className="space-y-1">
+                                <p className="text-xs font-extrabold text-qth-orange uppercase flex items-center gap-1.5">
+                                    <Truck className="w-4 h-4" />
+                                    RECURSO REMANEJADO ({promptOcorrenciaOrfa.prefixoVtr})
+                                </p>
+                                <h3 className="text-sm font-extrabold text-white uppercase">
+                                    Deseja empenhar um novo recurso para a ocorrência #
+                                    {promptOcorrenciaOrfa.numeroOcorrencia || 'S/N'}?
+                                </h3>
+                                <p className="text-[11px] text-slate-300">
+                                    A ocorrência anterior permanece aberta para receber outro recurso. Selecione uma viatura disponível abaixo ou clique em não empenhar agora.
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setPromptOcorrenciaOrfa(null)
+                                    setViaturaSubstitutaOrfa('')
+                                }}
+                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-qth-red text-slate-200 hover:text-white cursor-pointer"
+                            >
+                                <X className="w-4 h-4" />
+                            </button>
+                        </div>
+
+                        <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                            {viaturasDisponiveisParaOrfa.length === 0 ? (
+                                <p className="text-xs text-slate-400 py-3 text-center">
+                                    Nenhuma viatura disponível encontrada para esta ocorrência.
+                                </p>
+                            ) : (
+                                viaturasDisponiveisParaOrfa.map((vtr) => {
+                                    const prefUpper = (vtr.prefixo || '').trim().toUpperCase()
+                                    const stUpper = (vtr.status || 'DISPONIVEL').trim().toUpperCase()
+                                    const selecionada = viaturaSubstitutaOrfa === prefUpper
+                                    return (
+                                        <button
+                                            key={vtr.id}
+                                            type="button"
+                                            onClick={() => setViaturaSubstitutaOrfa(prefUpper)}
+                                            className={`w-full px-3 py-2 rounded-lg border text-left flex items-center justify-between gap-2 text-xs font-extrabold uppercase cursor-pointer transition-all ${
+                                                selecionada
+                                                    ? 'bg-qth-orange/25 border-qth-orange text-white ring-1 ring-qth-orange'
+                                                    : 'bg-qth-bg/80 border-slate-700 text-slate-200 hover:border-slate-500'
+                                            }`}
+                                        >
+                                            <span>
+                                                {prefUpper}{' '}
+                                                <span className="text-[10px] font-bold text-slate-400">
+                                                    • {vtr.tipo || 'VTR'} • {vtr.base_cidade || vtr.cidade || ''}
+                                                </span>
+                                            </span>
+                                            <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-emerald-300 border border-emerald-500/40">
+                                                {stUpper}
+                                            </span>
+                                        </button>
+                                    )
+                                })
+                            )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-700">
+                            <button
+                                type="button"
+                                disabled={salvandoSecao}
+                                onClick={() => {
+                                    setPromptOcorrenciaOrfa(null)
+                                    setViaturaSubstitutaOrfa('')
+                                }}
+                                className="bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold px-3.5 py-2 rounded-lg text-xs uppercase cursor-pointer"
+                            >
+                                NÃO, NÃO EMPENHAR AGORA
+                            </button>
+
+                            <button
+                                type="button"
+                                disabled={salvandoSecao || !viaturaSubstitutaOrfa}
+                                onClick={handleEmpenharViaturaSubstitutaNaOrfa}
+                                className="bg-qth-green hover:bg-green-700 disabled:opacity-50 text-white font-extrabold px-4 py-2 rounded-lg text-xs uppercase cursor-pointer"
+                            >
+                                {salvandoSecao ? 'EMPENHANDO...' : 'EMPENHAR RECURSO'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
 
             {/* Modal / Tela Interna da Ocorrência com 4 Abas */}
             <ModalOcorrencia

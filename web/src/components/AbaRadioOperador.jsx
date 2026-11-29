@@ -26,6 +26,20 @@ import {
     obterEstiloRecursoMiniPainel,
 } from '../utils/painelCentralHelpers'
 
+const STATUS_SEM_LIXEIRA_APOS_SAUDE = new Set([
+    'NA UNIDADE SAUDE',
+    'CHEGADA SAUDE',
+    'RETORNANDO BASE',
+    'QTI BASE QAP',
+    'CONCLUIDA',
+    'FINALIZADA',
+    'ENCERRADA',
+])
+
+const OPCOES_STATUS_VTR_SEM_QTA = (STATUS_EMPENHO_VTR || []).filter(
+    (s) => String(s || '').trim().toUpperCase() !== 'QTA'
+)
+
 export default function AbaRadioOperador({
     ocorrenciaSelecionada,
     empenhosDaOcorrencia,
@@ -43,9 +57,6 @@ export default function AbaRadioOperador({
     handleEmpenharViatura,
     handleAtualizarStatusEmpenho,
     handleDesvincularEmpenho,
-    alterarHorarioEStatusVtr,
-    horaAtualHhMm,
-    handleSalvarHorariosVtr,
     handleAlterarCorVtr,
     handleSalvarRadio,
     handleRemoverSolicitacaoDespacho,
@@ -286,7 +297,6 @@ export default function AbaRadioOperador({
                 </div>
             )}
 
-            {/* Alerta visual quando houver solicitação de apoio Polícia / COBOM */}
             {(ocorrenciaSelecionada?.apoio_policia || ocorrenciaSelecionada?.apoio_cobom_resgate) && (
                 <div className="bg-amber-950/35 border border-qth-orange rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-extrabold text-qth-orange uppercase">
@@ -307,7 +317,6 @@ export default function AbaRadioOperador({
                 </div>
             )}
 
-            {/* Card consolidado TARM + Regulador com compartilhamento WhatsApp */}
             <div className="bg-qth-bg/75 border border-slate-700 rounded-xl p-3.5 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-700/70 pb-2">
                     <div>
@@ -470,7 +479,6 @@ export default function AbaRadioOperador({
                 </div>
             )}
 
-            {/* Popup compacto de preparação e seleção de recurso */}
             {solicitacaoPreparando && (
                 <div className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-3">
                     <div className="bg-qth-card border border-slate-600 rounded-2xl w-full max-w-2xl max-h-[82vh] flex flex-col overflow-hidden shadow-2xl">
@@ -567,7 +575,6 @@ export default function AbaRadioOperador({
             )}
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-                {/* Coluna Esquerda: Empenho Multi-VTR, Horários Individuais, J, QTA */}
                 <div className="lg:col-span-8 space-y-4">
                     <div className="bg-qth-bg/70 border border-slate-700 rounded-xl p-3.5 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -609,6 +616,14 @@ export default function AbaRadioOperador({
                                     const coresEmp = normalizarCoresVtr(emp.vitimas_cores)
                                     const draftVtr = obterDraftVtr(emp)
                                     const infoDir = obterInfoDirecionamentoCard(emp)
+                                    const statusAtualEmp = String(
+                                        draftVtr.status_empenho || emp.status_empenho || ''
+                                    )
+                                        .trim()
+                                        .toUpperCase()
+                                    const podeExibirLixeira =
+                                        podeEditarRadio && !STATUS_SEM_LIXEIRA_APOS_SAUDE.has(statusAtualEmp)
+
                                     return (
                                         <div
                                             key={emp.id}
@@ -630,7 +645,7 @@ export default function AbaRadioOperador({
                                                 <div className="flex items-center gap-2">
                                                     <div className="w-52">
                                                         <SelectPesquisavel
-                                                            opcoes={STATUS_EMPENHO_VTR}
+                                                            opcoes={OPCOES_STATUS_VTR_SEM_QTA}
                                                             valor={draftVtr.status_empenho}
                                                             disabled={!podeEditarRadio}
                                                             onChange={(novoSt) =>
@@ -639,7 +654,7 @@ export default function AbaRadioOperador({
                                                         />
                                                     </div>
 
-                                                    {podeEditarRadio && (
+                                                    {podeExibirLixeira && (
                                                         <button
                                                             type="button"
                                                             onClick={() => handleDesvincularEmpenho(emp)}
@@ -685,58 +700,18 @@ export default function AbaRadioOperador({
                                                         { key: 'h_encerramento', label: 'Encerramento' },
                                                     ].map((h) => (
                                                         <div key={h.key}>
-                                                            <label className="block text-[9px] font-bold text-slate-300 mb-1 uppercase">
+                                                            <span className="block text-[9px] font-bold text-slate-300 mb-1 uppercase">
                                                                 {h.label}
-                                                            </label>
-                                                            <div className="flex items-center gap-1">
-                                                                <input
-                                                                    type="text"
-                                                                    disabled={!podeEditarRadio}
-                                                                    value={draftVtr[h.key] || ''}
-                                                                    onChange={(e) =>
-                                                                        alterarHorarioEStatusVtr(
-                                                                            emp,
-                                                                            h.key,
-                                                                            e.target.value
-                                                                        )
-                                                                    }
-                                                                    placeholder="HH:MM"
-                                                                    className="w-full bg-qth-card border border-slate-600 rounded px-1.5 py-1 text-xs font-semibold text-white disabled:opacity-60"
-                                                                />
-                                                                {podeEditarRadio && (
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() =>
-                                                                            alterarHorarioEStatusVtr(
-                                                                                emp,
-                                                                                h.key,
-                                                                                horaAtualHhMm()
-                                                                            )
-                                                                        }
-                                                                        className="px-1.5 py-1 rounded bg-qth-green hover:bg-green-700 text-[9px] font-extrabold text-white cursor-pointer"
-                                                                        title="Registrar hora atual"
-                                                                    >
-                                                                        AGORA
-                                                                    </button>
-                                                                )}
+                                                            </span>
+                                                            <div
+                                                                aria-readonly="true"
+                                                                className="w-full min-h-[30px] bg-qth-card/70 border border-slate-700/90 rounded px-2 py-1 text-xs font-mono font-semibold text-slate-200 flex items-center select-all"
+                                                            >
+                                                                {draftVtr[h.key] || ''}
                                                             </div>
                                                         </div>
                                                     ))}
                                                 </div>
-
-                                                {podeEditarRadio && (
-                                                    <div className="flex justify-end pt-1">
-                                                        <button
-                                                            type="button"
-                                                            disabled={salvandoSecao}
-                                                            onClick={() => handleSalvarHorariosVtr(emp)}
-                                                            className="bg-qth-blue hover:bg-blue-700 disabled:opacity-50 text-white font-bold px-3 py-1.5 rounded text-[11px] flex items-center gap-1 cursor-pointer"
-                                                        >
-                                                            <Save className="w-3 h-3" />
-                                                            SALVAR HORÁRIOS {emp.prefixo}
-                                                        </button>
-                                                    </div>
-                                                )}
                                             </div>
 
                                             <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-700/60">
@@ -867,7 +842,6 @@ export default function AbaRadioOperador({
                     )}
                 </div>
 
-                {/* Coluna Direita: Mini Painel de Recursos (1 linha por recurso, ordem decrescente) */}
                 <div className="lg:col-span-4 bg-qth-bg/75 border border-slate-700 rounded-xl p-3 space-y-2.5">
                     <div className="flex items-center justify-between border-b border-slate-700/70 pb-2">
                         <span className="text-xs font-extrabold text-qth-orange uppercase flex items-center gap-1.5">

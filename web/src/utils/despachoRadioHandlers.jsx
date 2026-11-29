@@ -30,6 +30,16 @@ const STATUS_PERMITIDOS_REMANEJAMENTO = new Set([
     'DISPONIVEL',
 ])
 
+const STATUS_BLOQUEADOS_QTA_LIXEIRA = new Set([
+    'NA UNIDADE SAUDE',
+    'CHEGADA SAUDE',
+    'RETORNANDO BASE',
+    'QTI BASE QAP',
+    'CONCLUIDA',
+    'FINALIZADA',
+    'ENCERRADA',
+])
+
 function construirDirecionamentoVtr(solicitacaoContexto, ocorrenciaSelecionada, normalizarRecursosSolicitados) {
     const reqFonte =
         solicitacaoContexto ||
@@ -65,6 +75,8 @@ export async function executarEmpenharViatura({
     podeEditarRadio,
     ocorrenciaSelecionada,
     empenhosDaOcorrencia,
+    todosEmpenhos = [],
+    ocorrencias = [],
     viaturas,
     viaturaParaEmpenhar,
     setViaturaParaEmpenhar,
@@ -78,9 +90,10 @@ export async function executarEmpenharViatura({
     carregarTudo,
     prefixoOverride = null,
     solicitacaoContexto = null,
+    onEmpenhoConcluido = null,
 }) {
     const prefixoAlvo = (prefixoOverride || viaturaParaEmpenhar || '').trim().toUpperCase()
-    if (!podeEditarRadio || !ocorrenciaSelecionada || !prefixoAlvo) return
+    if (!podeEditarRadio || !ocorrenciaSelecionada || !prefixoAlvo) return null
 
     const instituicaoOcId = ocorrenciaSelecionada?.instituicao_id || null
     const viaturasElegiveis = instituicaoOcId
@@ -91,18 +104,52 @@ export async function executarEmpenharViatura({
         viaturasElegiveis.find((v) => v.prefixo.toUpperCase() === prefixoAlvo) ||
         viaturas.find((v) => v.prefixo.toUpperCase() === prefixoAlvo)
 
-    if (!vtrObj) return
+    if (!vtrObj) return null
 
     if (instituicaoOcId && vtrObj.instituicao_id && vtrObj.instituicao_id !== instituicaoOcId) {
         setMensagemModal(`A viatura ${vtrObj.prefixo} pertence a outra instituição e não está disponível para esta ocorrência.`)
-        return
+        return null
     }
 
-    const jaVinculada = empenhosDaOcorrencia.some((e) => e.viatura_id === vtrObj.id)
-    if (jaVinculada) {
+    const jaVinculadaAtiva = empenhosDaOcorrencia.some(
+        (e) =>
+            (e.viatura_id === vtrObj.id ||
+                (e.prefixo || '').trim().toUpperCase() === vtrObj.prefixo.toUpperCase()) &&
+            (e.status_empenho || '').trim().toUpperCase() !== 'QTA'
+    )
+    if (jaVinculadaAtiva) {
         setMensagemModal(`A viatura ${vtrObj.prefixo} já está empenhada nesta ocorrência.`)
-        return
+        return null
     }
+
+    const baseEmpenhosBusca = Array.isArray(todosEmpenhos) && todosEmpenhos.length > 0
+        ? todosEmpenhos
+        : empenhosDaOcorrencia
+
+    const empenhoAnteriorOutraOc = [...baseEmpenhosBusca]
+        .reverse()
+        .find(
+            (e) =>
+                e.ocorrencia_id !== ocorrenciaSelecionada.id &&
+                (e.viatura_id === vtrObj.id ||
+                    (e.prefixo || '').trim().toUpperCase() === vtrObj.prefixo.toUpperCase()) &&
+                !['QTA', 'FINALIZADA', 'CONCLUIDA', 'CANCELADA', 'ENCERRADA'].includes(
+                    (e.status_empenho || '').trim().toUpperCase()
+                )
+        ) || null
+
+    const ocAnteriorObj = empenhoAnteriorOutraOc
+        ? (ocorrencias || []).find((o) => o.id === empenhoAnteriorOutraOc.ocorrencia_id) || null
+        : null
+
+    const registroQtaAnterior = [...empenhosDaOcorrencia]
+        .reverse()
+        .find(
+            (e) =>
+                (e.viatura_id === vtrObj.id ||
+                    (e.prefixo || '').trim().toUpperCase() === vtrObj.prefixo.toUpperCase()) &&
+                (e.status_empenho || '').trim().toUpperCase() === 'QTA'
+        )
 
     setSalvandoSecao(true)
     setMensagemModal('')
@@ -115,7 +162,7 @@ export async function executarEmpenharViatura({
     )
 
     try {
-        const insertBase = {
+        const baseFields = {
             instituicao_id: instituicaoOcId || vtrObj.instituicao_id || null,
             ocorrencia_id: ocorrenciaSelecionada.id,
             viatura_id: vtrObj.id,
@@ -125,32 +172,94 @@ export async function executarEmpenharViatura({
             pacientes_detalhes: [],
             km_saida: vtrObj.km_atual || '',
             h_acionamento: horaAcion,
+            h_encerramento: '',
+            aceito_condutor: false,
+            lido_por: [],
             empenhado_por: perfil?.id || null,
             empenhado_por_nome: (perfil?.nome_completo || '').toUpperCase(),
+            atualizado_em: new Date().toISOString(),
         }
 
-        let { data: empCriado, error } = await supabase
-            .from('ocorrencia_viaturas')
-            .insert({
-                ...insertBase,
-                direcionamento_solicitacao: direcionamentoObj,
-            })
-            .select()
-            .single()
+        let empCriado = null
+        let error = null
 
-        if (error && /direcionamento_solicitacao/i.test(error.message || '')) {
-            const retryInsert = await supabase
+        if (registroQtaAnterior?.id) {
+            const respUpdate = await supabase
                 .from('ocorrencia_viaturas')
-                .insert(insertBase)
+                .update({
+                    ...baseFields,
+                    direcionamento_solicitacao: direcionamentoObj,
+                })
+                .eq('id', registroQtaAnterior.id)
                 .select()
                 .single()
-            empCriado = retryInsert.data
-            error = retryInsert.error
+
+            empCriado = respUpdate.data
+            error = respUpdate.error
+
+            if (error && /direcionamento_solicitacao|aceito_condutor|lido_por/i.test(error.message || '')) {
+                const retryUpd = await supabase
+                    .from('ocorrencia_viaturas')
+                    .update({
+                        instituicao_id: baseFields.instituicao_id,
+                        ocorrencia_id: baseFields.ocorrencia_id,
+                        viatura_id: baseFields.viatura_id,
+                        prefixo: baseFields.prefixo,
+                        status_empenho: 'ACIONADA',
+                        vitimas_cores: CORES_VAZIAS,
+                        pacientes_detalhes: [],
+                        km_saida: baseFields.km_saida,
+                        h_acionamento: horaAcion,
+                        h_encerramento: '',
+                        empenhado_por: baseFields.empenhado_por,
+                        empenhado_por_nome: baseFields.empenhado_por_nome,
+                        atualizado_em: baseFields.atualizado_em,
+                    })
+                    .eq('id', registroQtaAnterior.id)
+                    .select()
+                    .single()
+                empCriado = retryUpd.data
+                error = retryUpd.error
+            }
+        } else {
+            const respInsert = await supabase
+                .from('ocorrencia_viaturas')
+                .insert({
+                    ...baseFields,
+                    direcionamento_solicitacao: direcionamentoObj,
+                })
+                .select()
+                .single()
+
+            empCriado = respInsert.data
+            error = respInsert.error
+
+            if (error && /direcionamento_solicitacao|aceito_condutor|lido_por/i.test(error.message || '')) {
+                const retryInsert = await supabase
+                    .from('ocorrencia_viaturas')
+                    .insert({
+                        instituicao_id: baseFields.instituicao_id,
+                        ocorrencia_id: baseFields.ocorrencia_id,
+                        viatura_id: baseFields.viatura_id,
+                        prefixo: baseFields.prefixo,
+                        status_empenho: 'ACIONADA',
+                        vitimas_cores: CORES_VAZIAS,
+                        pacientes_detalhes: [],
+                        km_saida: baseFields.km_saida,
+                        h_acionamento: horaAcion,
+                        empenhado_por: baseFields.empenhado_por,
+                        empenhado_por_nome: baseFields.empenhado_por_nome,
+                    })
+                    .select()
+                    .single()
+                empCriado = retryInsert.data
+                error = retryInsert.error
+            }
         }
 
         if (error) {
             setMensagemModal(`Erro ao empenhar viatura: ${error.message}`)
-            return
+            return null
         }
 
         await supabase.from('viaturas').update({ status: 'ACIONADA' }).eq('id', vtrObj.id)
@@ -293,6 +402,24 @@ export async function executarEmpenharViatura({
         setViaturaParaEmpenhar('')
         setMensagemModal(`Viatura ${vtrObj.prefixo.toUpperCase()} empenhada.`)
         await carregarTudo({ silencioso: true })
+
+        const infoAnterior = empenhoAnteriorOutraOc
+            ? {
+                  empenhoAnteriorId: empenhoAnteriorOutraOc.id,
+                  ocorrenciaId: empenhoAnteriorOutraOc.ocorrencia_id,
+                  numeroOcorrencia: ocAnteriorObj?.numero_ocorrencia || '',
+                  prefixoVtr: vtrObj.prefixo.toUpperCase(),
+                  instituicaoId: ocAnteriorObj?.instituicao_id || instituicaoOcId || null,
+              }
+            : null
+
+        onEmpenhoConcluido?.({
+            empCriado,
+            vtrObj,
+            ocorrenciaAnterior: infoAnterior,
+        })
+
+        return infoAnterior
     } finally {
         setSalvandoSecao(false)
     }
@@ -485,6 +612,15 @@ export async function executarDesvincularEmpenho({
     carregarTudo,
 }) {
     if (!podeEditarRadio || !emp) return
+
+    const statusAtualEmp = String(emp.status_empenho || '').trim().toUpperCase()
+    if (STATUS_BLOQUEADOS_QTA_LIXEIRA.has(statusAtualEmp)) {
+        setMensagemModal?.(
+            `QTA bloqueado pela lixeira para ${emp.prefixo} (${statusAtualEmp}): após chegada na unidade de saúde, o QTA exige chamado e aviso via rádio.`
+        )
+        return
+    }
+
     setSalvandoSecao(true)
     setMensagemModal('')
 
