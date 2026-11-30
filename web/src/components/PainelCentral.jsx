@@ -330,6 +330,7 @@ export default function PainelCentral({ perfil }) {
             setRascunhosVtr((prev) => {
                 const proximo = { ...prev }
                 for (const emp of dataEmp) {
+                    const pacsNormalizados = normalizarPacientesVtr(emp.pacientes_detalhes)
                     const bancoObj = {
                         status_empenho: emp.status_empenho || 'ACIONADA',
                         km_saida: emp.km_saida || '',
@@ -341,22 +342,28 @@ export default function PainelCentral({ perfil }) {
                         h_chegada_saude: emp.h_chegada_saude || '',
                         h_saida_saude: emp.h_saida_saude || '',
                         h_encerramento: emp.h_encerramento || '',
-                        pacientes_detalhes: normalizarPacientesVtr(emp.pacientes_detalhes),
+                        pacientes_detalhes: pacsNormalizados,
                     }
-                    if (!proximo[emp.id]) {
+                    const atual = proximo[emp.id]
+                    if (!atual) {
                         proximo[emp.id] = bancoObj
-                    } else if (emp.status_empenho && emp.status_empenho !== proximo[emp.id].status_empenho) {
-                        proximo[emp.id] = {
-                            ...proximo[emp.id],
-                            status_empenho: emp.status_empenho,
-                            h_acionamento: emp.h_acionamento || proximo[emp.id].h_acionamento,
-                            h_saida_base: emp.h_saida_base || proximo[emp.id].h_saida_base,
-                            h_chegada_qth: emp.h_chegada_qth || proximo[emp.id].h_chegada_qth,
-                            h_saida_qth: emp.h_saida_qth || proximo[emp.id].h_saida_qth,
-                            h_chegada_saude: emp.h_chegada_saude || proximo[emp.id].h_chegada_saude,
-                            h_saida_saude: emp.h_saida_saude || proximo[emp.id].h_saida_saude,
-                            h_encerramento: emp.h_encerramento || proximo[emp.id].h_encerramento,
-                            pacientes_detalhes: normalizarPacientesVtr(emp.pacientes_detalhes),
+                    } else {
+                        const mudouAlgo =
+                            atual.status_empenho !== bancoObj.status_empenho ||
+                            atual.km_saida !== bancoObj.km_saida ||
+                            atual.km_chegada !== bancoObj.km_chegada ||
+                            atual.h_acionamento !== bancoObj.h_acionamento ||
+                            atual.h_saida_base !== bancoObj.h_saida_base ||
+                            atual.h_chegada_qth !== bancoObj.h_chegada_qth ||
+                            atual.h_saida_qth !== bancoObj.h_saida_qth ||
+                            atual.h_chegada_saude !== bancoObj.h_chegada_saude ||
+                            atual.h_saida_saude !== bancoObj.h_saida_saude ||
+                            atual.h_encerramento !== bancoObj.h_encerramento ||
+                            JSON.stringify(atual.pacientes_detalhes || []) !==
+                                JSON.stringify(bancoObj.pacientes_detalhes || [])
+
+                        if (mudouAlgo) {
+                            proximo[emp.id] = bancoObj
                         }
                     }
                 }
@@ -2402,7 +2409,7 @@ export default function PainelCentral({ perfil }) {
                                             <span>
                                                 {prefUpper}{' '}
                                                 <span className="text-[10px] font-bold text-slate-400">
-                                                    • {vtr.tipo || 'VTR'} • {vtr.base_cidade || vtr.cidade || ''}
+- {vtr.tipo || 'VTR'} • {vtr.base_cidade || vtr.cidade || ''}
                                                 </span>
                                             </span>
                                             <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-emerald-300 border border-emerald-500/40">

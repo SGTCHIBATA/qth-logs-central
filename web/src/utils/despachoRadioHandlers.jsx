@@ -405,12 +405,12 @@ export async function executarEmpenharViatura({
 
         const infoAnterior = empenhoAnteriorOutraOc
             ? {
-                  empenhoAnteriorId: empenhoAnteriorOutraOc.id,
-                  ocorrenciaId: empenhoAnteriorOutraOc.ocorrencia_id,
-                  numeroOcorrencia: ocAnteriorObj?.numero_ocorrencia || '',
-                  prefixoVtr: vtrObj.prefixo.toUpperCase(),
-                  instituicaoId: ocAnteriorObj?.instituicao_id || instituicaoOcId || null,
-              }
+                empenhoAnteriorId: empenhoAnteriorOutraOc.id,
+                ocorrenciaId: empenhoAnteriorOutraOc.ocorrencia_id,
+                numeroOcorrencia: ocAnteriorObj?.numero_ocorrencia || '',
+                prefixoVtr: vtrObj.prefixo.toUpperCase(),
+                instituicaoId: ocAnteriorObj?.instituicao_id || instituicaoOcId || null,
+            }
             : null
 
         onEmpenhoConcluido?.({
