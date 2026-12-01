@@ -561,7 +561,7 @@ export default function AbaPlantoesTripulacoes({
               required
               value={horaInicio}
               onChange={(e) => handleChangeHoraInicio(e.target.value)}
-              placeholder="EX: 07:00"
+              placeholder="EX: 00:00"
               className="w-full bg-qth-card border border-slate-600 rounded-lg px-2.5 py-2 text-xs font-semibold text-white"
             />
           </div>
@@ -575,7 +575,7 @@ export default function AbaPlantoesTripulacoes({
               inputMode="numeric"
               value={kmInicial}
               onChange={(e) => setKmInicial(e.target.value.replace(/\D/g, ''))}
-              placeholder="EX: 145200"
+              placeholder="EX: 000000"
               className="w-full bg-qth-card border border-slate-600 rounded-lg px-2.5 py-2 text-xs font-semibold text-white"
             />
           </div>
@@ -600,11 +600,10 @@ export default function AbaPlantoesTripulacoes({
               <button
                 type="button"
                 onClick={handleToggle24h}
-                className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase flex items-center gap-1 cursor-pointer border transition-colors ${
-                  plantao24h
-                    ? 'bg-qth-orange text-white border-qth-orange'
-                    : 'bg-qth-card text-slate-300 border-slate-600 hover:border-qth-orange'
-                }`}
+                className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase flex items-center gap-1 cursor-pointer border transition-colors ${plantao24h
+                  ? 'bg-qth-orange text-white border-qth-orange'
+                  : 'bg-qth-card text-slate-300 border-slate-600 hover:border-qth-orange'
+                  }`}
                 title="Preencher automaticamente 24h a partir da data e hora de início (editável)"
               >
                 <Clock className="w-2.5 h-2.5" />

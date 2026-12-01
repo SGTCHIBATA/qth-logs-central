@@ -18,6 +18,8 @@ import {
   KeyRound,
   Copy,
   Check,
+  Users,
+  Lock,
 } from 'lucide-react'
 
 const TIPOS_VTR = ['USA', 'USB', 'MOTOLANCIA', 'AEROMEDICO', 'VIR', 'APOIO']
@@ -52,6 +54,15 @@ const STATUS_INDISPONIVEIS = [
   'BAIXADA',
 ]
 
+const STATUS_ENCERRADOS_EMP = new Set([
+  'CONCLUIDA',
+  'FINALIZADA',
+  'ENCERRADA',
+  'CANCELADA',
+])
+
+const JANELA_PING_ONLINE_MS = 90_000
+
 const FORM_INICIAL = {
   prefixo: '',
   placa: '',
@@ -61,6 +72,64 @@ const FORM_INICIAL = {
   cidade: '',
   km_atual: '',
   status: '',
+  possui_app: true,
+}
+
+function isVtrComApp(vtr) {
+  if (!vtr) return true
+  if (vtr.possui_app === false) return false
+  const tipo = String(vtr.tipo || '').trim().toUpperCase()
+  if (tipo === 'EXTERNO' || tipo === 'APOIO EXTERNO') return false
+  return true
+}
+
+function isVtrOnlineApp(vtr) {
+  if (!isVtrComApp(vtr)) return false
+  if (!vtr?.app_logado) return false
+  if (!vtr?.ultimo_ping_em) return true
+  const ts = new Date(vtr.ultimo_ping_em).getTime()
+  if (Number.isNaN(ts)) return true
+  return Date.now() - ts <= JANELA_PING_ONLINE_MS
+}
+
+function normalizarListaTripulacao(raw) {
+  if (Array.isArray(raw)) {
+    return Array.from(
+      new Set(
+        raw
+          .map((item) => String(item || '').trim().toUpperCase())
+          .filter(Boolean)
+      )
+    )
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    return Array.from(
+      new Set(
+        raw
+          .split(/[,;|]+/)
+          .map((item) => item.trim().toUpperCase())
+          .filter(Boolean)
+      )
+    )
+  }
+  return []
+}
+
+function formatarTripulacaoCard(trip) {
+  if (!trip || typeof trip !== 'object') return []
+  const itens = []
+  if (trip.condutor) itens.push(`CONDUTOR: ${String(trip.condutor).toUpperCase()}`)
+  if (trip.medico) itens.push(`MÉDICO: ${String(trip.medico).toUpperCase()}`)
+  if (trip.enfermeiro) itens.push(`ENFERMEIRO: ${String(trip.enfermeiro).toUpperCase()}`)
+  if (trip.tecnico) itens.push(`TÉCNICO: ${String(trip.tecnico).toUpperCase()}`)
+
+  const estagios = normalizarListaTripulacao(trip.estagios || trip.estagio)
+  if (estagios.length > 0) itens.push(`ESTÁGIO: ${estagios.join(', ')}`)
+
+  const alunos = normalizarListaTripulacao(trip.alunos || trip.aluno)
+  if (alunos.length > 0) itens.push(`ALUNO: ${alunos.join(', ')}`)
+
+  return itens
 }
 
 function gerarCredenciaisRecurso(prefixo, instituicaoObj) {
@@ -93,6 +162,9 @@ export default function PainelFrota({ perfil }) {
   const [viaturas, setViaturas] = useState([])
   const [veiculos, setVeiculos] = useState([])
   const [instituicoes, setInstituicoes] = useState([])
+  const [plantoesAtivos, setPlantoesAtivos] = useState([])
+  const [empenhosAtivos, setEmpenhosAtivos] = useState([])
+  const [ocorrenciasMap, setOcorrenciasMap] = useState({})
   const [carregando, setCarregando] = useState(true)
   const [form, setForm] = useState(FORM_INICIAL)
   const [editandoId, setEditandoId] = useState(null)
@@ -118,10 +190,16 @@ export default function PainelFrota({ perfil }) {
   const [filtroEstados, setFiltroEstados] = useState([])
   const [filtroVinculosPlaca, setFiltroVinculosPlaca] = useState([])
 
-  const podeGerirSenha = useMemo(() => {
-    const cargo = String(perfil?.cargo || perfil?.role || '').toUpperCase()
-    return !cargo || cargo.includes('COORD') || cargo.includes('GEST') || cargo.includes('ADMIN')
-  }, [perfil])
+  const cargoUpper = String(perfil?.cargo || perfil?.role || '').toUpperCase()
+  const isRadioOperador = cargoUpper.includes('RADIO') && !cargoUpper.includes('COORD') && !cargoUpper.includes('GEST')
+  const podeGerirEstruturaFrota = useMemo(() => {
+    if (perfil?.is_platform_owner) return true
+    if (!cargoUpper) return true
+    return cargoUpper.includes('COORD') || cargoUpper.includes('GEST') || cargoUpper.includes('ADMIN')
+  }, [perfil, cargoUpper])
+
+  const podeGerirSenha = podeGerirEstruturaFrota
+  const podeEditarStatusOperacional = podeGerirEstruturaFrota || isRadioOperador
 
   const instituicaoSelecionadaObj = useMemo(
     () => instituicoes.find((i) => i.id === (form.instituicao_id || perfil?.instituicao_id)) || null,
@@ -209,6 +287,16 @@ export default function PainelFrota({ perfil }) {
         { event: '*', schema: 'public', table: 'instituicoes' },
         () => buscarFrota()
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'viatura_plantoes' },
+        () => buscarFrota()
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'ocorrencia_viaturas' },
+        () => buscarFrota()
+      )
       .subscribe()
 
     return () => {
@@ -217,19 +305,148 @@ export default function PainelFrota({ perfil }) {
   }, [])
 
   async function buscarFrota() {
-    const [{ data: dataVtrs, error: errVtrs }, { data: dataVecs }, { data: dataInsts }] = await Promise.all([
+    const [
+      { data: dataVtrs, error: errVtrs },
+      { data: dataVecs },
+      { data: dataInsts },
+      { data: dataPl },
+      { data: dataEmp },
+      { data: dataOc },
+    ] = await Promise.all([
       supabase
         .from('viaturas')
         .select('*, veiculo:veiculos(id, placa, km_atual)')
         .order('prefixo', { ascending: true }),
       supabase.from('veiculos').select('*').order('placa', { ascending: true }),
       supabase.from('instituicoes').select('*').order('nome', { ascending: true }),
+      supabase.from('viatura_plantoes').select('*').eq('status', 'ATIVO'),
+      supabase.from('ocorrencia_viaturas').select('*'),
+      supabase.from('ocorrencias').select('id, numero_ocorrencia, status_ocorrencia'),
     ])
 
     if (!errVtrs && dataVtrs) setViaturas(dataVtrs)
     if (dataVecs) setVeiculos(dataVecs)
     if (dataInsts) setInstituicoes(dataInsts)
+    if (dataPl) setPlantoesAtivos(dataPl)
+    if (dataEmp) setEmpenhosAtivos(dataEmp)
+    if (dataOc) {
+      const m = {}
+      for (const o of dataOc) {
+        if (o?.id) m[o.id] = o
+      }
+      setOcorrenciasMap(m)
+    }
     setCarregando(false)
+  }
+
+  const vinculoPorViatura = useMemo(() => {
+    const mapa = new Map()
+    for (const emp of empenhosAtivos || []) {
+      const stUpper = String(emp?.status_empenho || '').trim().toUpperCase()
+      if (STATUS_ENCERRADOS_EMP.has(stUpper)) continue
+
+      const oc = ocorrenciasMap[emp.ocorrencia_id]
+      const numOc = String(oc?.numero_ocorrencia || '').trim().toUpperCase()
+      const emQta = Boolean(emp.em_qta_orfao) || stUpper === 'QTA' || stUpper.includes('[QTA]')
+      const chave = emp.viatura_id || String(emp.prefixo || '').trim().toUpperCase()
+      if (!chave) continue
+
+      const anterior = mapa.get(chave)
+      if (!anterior || (!anterior.emQta && emQta)) {
+        mapa.set(chave, {
+          empenho: emp,
+          numeroOcorrencia: numOc ? `OC #${numOc}` : 'OC S/N',
+          emQta,
+        })
+      }
+    }
+    return mapa
+  }, [empenhosAtivos, ocorrenciasMap])
+
+  const plantaoPorViatura = useMemo(() => {
+    const mapa = new Map()
+    for (const pl of plantoesAtivos || []) {
+      if (String(pl?.status || '').toUpperCase() !== 'ATIVO') continue
+      if (pl.viatura_id) mapa.set(pl.viatura_id, pl)
+      if (pl.prefixo) mapa.set(String(pl.prefixo).trim().toUpperCase(), pl)
+    }
+    return mapa
+  }, [plantoesAtivos])
+
+  function obterInfoOperacionalVtr(vtr) {
+    const comApp = isVtrComApp(vtr)
+    const onlineApp = isVtrOnlineApp(vtr)
+    const origemLabel = comApp
+      ? (mapaInstituicoes[vtr.instituicao_id] || 'EXT')
+      : 'EXT'
+    const vinculo =
+      vinculoPorViatura.get(vtr.id) ||
+      vinculoPorViatura.get(String(vtr.prefixo || '').trim().toUpperCase()) ||
+      null
+
+    const stBruto = String(vinculo?.empenho?.status_empenho || vtr.status || 'DISPONIVEL')
+      .trim()
+      .toUpperCase()
+    const statusBase = stBruto.replace(/\s*\[QTA\]\s*/gi, '').trim()
+    const emQta = Boolean(vinculo?.emQta)
+    const emAtendimento =
+      Boolean(vinculo?.empenho) &&
+      !STATUS_ENCERRADOS_EMP.has(statusBase) &&
+      statusBase !== 'QTA'
+
+    if (!comApp) {
+      const baseLabel = emAtendimento ? 'EMPENHADA' : 'DISPONÍVEL'
+      return {
+        comApp: false,
+        origemLabel: 'EXT',
+        ocLabel: vinculo?.numeroOcorrencia || '',
+        statusExibicao: vinculo?.numeroOcorrencia ? `${baseLabel} • ${vinculo.numeroOcorrencia}` : baseLabel,
+        badgeClass: emAtendimento
+          ? 'bg-qth-yellow/20 text-yellow-300 border-qth-yellow/50'
+          : 'bg-qth-green/20 text-green-400 border-qth-green/50',
+        tripulantes: [],
+      }
+    }
+
+    const pl =
+      plantaoPorViatura.get(vtr.id) ||
+      plantaoPorViatura.get(String(vtr.prefixo || '').trim().toUpperCase()) ||
+      null
+    const tripulantes = formatarTripulacaoCard(pl?.tripulacao)
+
+    if (!emAtendimento && !onlineApp) {
+      return {
+        comApp: true,
+        origemLabel,
+        ocLabel: vinculo?.numeroOcorrencia || '',
+        statusExibicao: vinculo?.numeroOcorrencia ? `OFFLINE • ${vinculo.numeroOcorrencia}` : 'OFFLINE',
+        badgeClass: 'bg-qth-red/25 text-red-400 border-red-500/60',
+        tripulantes,
+      }
+    }
+
+    if (!emAtendimento && onlineApp) {
+      return {
+        comApp: true,
+        origemLabel,
+        ocLabel: vinculo?.numeroOcorrencia || '',
+        statusExibicao: vinculo?.numeroOcorrencia
+          ? `ONLINE / DISPONÍVEL • ${vinculo.numeroOcorrencia}`
+          : 'ONLINE / DISPONÍVEL',
+        badgeClass: 'bg-qth-green/20 text-green-400 border-qth-green/50',
+        tripulantes,
+      }
+    }
+
+    const statusUnico = `${statusBase}${emQta ? ' [QTA]' : ''}`
+    return {
+      comApp: true,
+      origemLabel,
+      ocLabel: vinculo?.numeroOcorrencia || '',
+      statusExibicao: vinculo?.numeroOcorrencia ? `${statusUnico} • ${vinculo.numeroOcorrencia}` : statusUnico,
+      badgeClass: corStatus(statusBase),
+      tripulantes,
+    }
   }
 
   const temFiltroAtivo =
@@ -338,6 +555,7 @@ export default function PainelFrota({ perfil }) {
       cidade: (vtr.cidade || vtr.base_cidade || '').toUpperCase(),
       km_atual: kmReal,
       status: (vtr.status || '').toUpperCase(),
+      possui_app: isVtrComApp(vtr),
     })
     setErro('')
   }
@@ -349,9 +567,68 @@ export default function PainelFrota({ perfil }) {
     setErro('')
   }
 
+  async function handleAlterarStatusRapidoRadio(vtr, novoStatus) {
+    if (!podeEditarStatusOperacional || !novoStatus) return
+    const statusLimpo = String(novoStatus).trim().toUpperCase()
+    const { error } = await supabase
+      .from('viaturas')
+      .update({
+        status: statusLimpo,
+        atualizado_em: new Date().toISOString(),
+      })
+      .eq('id', vtr.id)
+
+    if (!error) {
+      await registrarAuditoria({
+        perfil,
+        tabela: 'viaturas',
+        registroId: vtr.id,
+        acao: 'EDICAO',
+        campo: 'status',
+        valorAnterior: vtr.status || '',
+        valorNovo: statusLimpo,
+      })
+      buscarFrota()
+    }
+  }
+
   async function handleSalvar(e) {
     e.preventDefault()
     setErro('')
+
+    if (isRadioOperador && !podeGerirEstruturaFrota) {
+      if (!editandoId) {
+        setErro('Rádio Operador não possui permissão para cadastrar novas viaturas.')
+        return
+      }
+      setSalvando(true)
+      const payloadRadio = {
+        status: form.status.trim().toUpperCase(),
+        possui_app: Boolean(form.possui_app),
+        atualizado_em: new Date().toISOString(),
+      }
+      const { error } = await supabase
+        .from('viaturas')
+        .update(payloadRadio)
+        .eq('id', editandoId)
+
+      if (error) {
+        setErro(`Erro ao atualizar status operacional: ${error.message}`)
+      } else {
+        await registrarAlteracoesEmLote({
+          perfil,
+          tabela: 'viaturas',
+          registroId: editandoId,
+          anterior: vtrOriginal,
+          novo: payloadRadio,
+          campos: ['status', 'possui_app'],
+        })
+        cancelarEdicao()
+        buscarFrota()
+      }
+      setSalvando(false)
+      return
+    }
 
     const instituicaoEscolhida = form.instituicao_id || perfil?.instituicao_id || null
     if (!instituicaoEscolhida) {
@@ -422,6 +699,7 @@ export default function PainelFrota({ perfil }) {
       base_cidade: cidadeUpper,
       km_atual: kmLimpo,
       status: form.status.trim().toUpperCase(),
+      possui_app: Boolean(form.possui_app),
     }
 
     if (editandoId) {
@@ -439,7 +717,7 @@ export default function PainelFrota({ perfil }) {
           registroId: editandoId,
           anterior: vtrOriginal,
           novo: payload,
-          campos: ['prefixo', 'placa', 'tipo', 'instituicao_id', 'estado', 'cidade', 'status'],
+          campos: ['prefixo', 'placa', 'tipo', 'instituicao_id', 'estado', 'cidade', 'status', 'possui_app'],
         })
         cancelarEdicao()
         buscarFrota()
@@ -454,35 +732,47 @@ export default function PainelFrota({ perfil }) {
       if (error) {
         setErro(`Erro ao cadastrar viatura: ${error.message}`)
       } else {
-        const { data: credRpcData, error: errCred } = await supabase.rpc('upsert_credencial_viatura', {
-          p_instituicao_id: instituicaoEscolhida,
-          p_viatura_id: data?.id || null,
-          p_prefixo: credAuto.loginRecurso,
-          p_senha: credAuto.senhaPadrao,
-        })
-
-        if (errCred) {
-          setErro(`Viatura cadastrada, mas falhou ao gerar acesso: ${errCred.message}`)
-        }
-
-        const emailFinal = credRpcData?.email_login || credAuto.emailLogin
-
-        await registrarAuditoria({
-          perfil,
-          tabela: 'viaturas',
-          registroId: data?.id,
-          acao: 'CRIACAO',
-          campo: 'VIATURA',
-          valorNovo: `${payload.prefixo} (${placaUpper}) - KM: ${kmLimpo || '0'} | LOGIN: ${emailFinal}`,
-        })
-
-        if (!errCred) {
-          setCredencialGerada({
-            prefixo: credAuto.loginRecurso,
-            emailLogin: emailFinal,
-            senhaInicial: credAuto.senhaPadrao,
+        if (payload.possui_app) {
+          const { data: credRpcData, error: errCred } = await supabase.rpc('upsert_credencial_viatura', {
+            p_instituicao_id: instituicaoEscolhida,
+            p_viatura_id: data?.id || null,
+            p_prefixo: credAuto.loginRecurso,
+            p_senha: credAuto.senhaPadrao,
           })
-          setCopiado(false)
+
+          if (errCred) {
+            setErro(`Viatura cadastrada, mas falhou ao gerar acesso: ${errCred.message}`)
+          }
+
+          const emailFinal = credRpcData?.email_login || credAuto.emailLogin
+
+          await registrarAuditoria({
+            perfil,
+            tabela: 'viaturas',
+            registroId: data?.id,
+            acao: 'CRIACAO',
+            campo: 'VIATURA',
+            valorNovo: `${payload.prefixo} (${placaUpper}) - KM: ${kmLimpo || '0'} | LOGIN: ${emailFinal}`,
+          })
+
+          if (!errCred) {
+            setCredencialGerada({
+              prefixo: credAuto.loginRecurso,
+              emailLogin: emailFinal,
+              senhaInicial: credAuto.senhaPadrao,
+            })
+            setCopiado(false)
+            setForm(FORM_INICIAL)
+          }
+        } else {
+          await registrarAuditoria({
+            perfil,
+            tabela: 'viaturas',
+            registroId: data?.id,
+            acao: 'CRIACAO',
+            campo: 'VIATURA',
+            valorNovo: `${payload.prefixo} (${placaUpper}) - RECURSO EXTERNO SEM APP`,
+          })
           setForm(FORM_INICIAL)
         }
         buscarFrota()
@@ -552,6 +842,7 @@ export default function PainelFrota({ perfil }) {
   }
 
   async function handleExcluir(vtr) {
+    if (!podeGerirEstruturaFrota) return
     const placaAtual = vtr.veiculo?.placa || vtr.placa
     const confirmou = window.confirm(
       `Deseja remover a viatura ${vtr.prefixo} (${placaAtual})? O histórico de KM da placa será preservado.`
@@ -593,8 +884,17 @@ export default function PainelFrota({ perfil }) {
 
   return (
     <div className="space-y-4">
+      {isRadioOperador && !podeGerirEstruturaFrota && (
+        <div className="bg-amber-950/30 border border-amber-500/40 text-amber-200 text-xs p-2.5 rounded-lg flex items-center gap-2">
+          <Lock className="w-4 h-4 shrink-0 text-amber-300" />
+          <span>
+            Visão operacional do Rádio Operador: ajuste de status da viatura, situação de ocorrência/QTA e tripulação em plantão. Cadastro, exclusão, placa e credenciais são restritos a Coordenadores/Gestores.
+          </span>
+        </div>
+      )}
+
       {/* Confirmação de Credencial Gerada Automaticamente */}
-      {credencialGerada && (
+      {credencialGerada && podeGerirEstruturaFrota && (
         <div className="bg-emerald-950/50 border border-emerald-500/50 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-0.5 text-xs">
             <p className="font-extrabold text-emerald-300 uppercase flex items-center gap-1.5">
@@ -632,152 +932,178 @@ export default function PainelFrota({ perfil }) {
         </div>
       )}
 
-      {/* Formulário de Cadastro / Edição */}
-      <form
-        onSubmit={handleSalvar}
-        className="bg-qth-card border border-slate-700/70 rounded-xl p-4 space-y-3"
-      >
-        <div className="flex items-center justify-between flex-wrap gap-2">
-          <h2 className="text-sm font-extrabold text-qth-orange flex items-center gap-2 uppercase">
-            <Truck className="w-4 h-4" />
-            {editandoId ? `Editando ${form.prefixo}` : 'Cadastrar Nova Viatura'}
-          </h2>
-          {editandoId && (
-            <button
-              type="button"
-              onClick={cancelarEdicao}
-              className="text-xs text-slate-400 hover:text-white flex items-center gap-1 cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" /> CANCELAR
-            </button>
-          )}
-        </div>
+      {/* Formulário de Cadastro / Edição (Estrutura completa para Gestor; Status/App para Rádio quando editando) */}
+      {(podeGerirEstruturaFrota || (isRadioOperador && editandoId)) && (
+        <form
+          onSubmit={handleSalvar}
+          className="bg-qth-card border border-slate-700/70 rounded-xl p-4 space-y-3"
+        >
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <h2 className="text-sm font-extrabold text-qth-orange flex items-center gap-2 uppercase">
+              <Truck className="w-4 h-4" />
+              {editandoId
+                ? `Editando ${form.prefixo}${isRadioOperador && !podeGerirEstruturaFrota ? ' (Operacional)' : ''}`
+                : 'Cadastrar Nova Viatura'}
+            </h2>
+            {editandoId && (
+              <button
+                type="button"
+                onClick={cancelarEdicao}
+                className="text-xs text-slate-400 hover:text-white flex items-center gap-1 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" /> CANCELAR
+              </button>
+            )}
+          </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <div>
-            <label className="block text-[11px] font-bold text-slate-300 mb-1 uppercase">
-              Prefixo <span className="text-qth-orange">*</span>
-            </label>
-            <input
-              type="text"
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-300 mb-1 uppercase">
+                Prefixo <span className="text-qth-orange">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                disabled={!podeGerirEstruturaFrota}
+                placeholder="EX: USA 01"
+                value={form.prefixo}
+                onChange={(e) => setForm({ ...form, prefixo: e.target.value.toUpperCase() })}
+                className="w-full bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase disabled:opacity-60 focus:outline-none focus:border-qth-orange"
+              />
+            </div>
+
+            <SelectPesquisavel
+              label="Placa do Veículo (KM vinculado)"
+              opcoes={opcoesPlacas}
+              valor={form.placa}
+              disabled={!podeGerirEstruturaFrota}
+              onChange={handlePlacaChange}
+              permiteTextoLivre={true}
+              placeholder="SELECIONE OU DIGITE A PLACA"
               required
-              placeholder="EX: USA 01"
-              value={form.prefixo}
-              onChange={(e) => setForm({ ...form, prefixo: e.target.value.toUpperCase() })}
-              className="w-full bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase focus:outline-none focus:border-qth-orange"
             />
-          </div>
 
-          <SelectPesquisavel
-            label="Placa do Veículo (KM vinculado)"
-            opcoes={opcoesPlacas}
-            valor={form.placa}
-            onChange={handlePlacaChange}
-            permiteTextoLivre={true}
-            placeholder="SELECIONE OU DIGITE A PLACA"
-            required
-          />
-
-          <SelectPesquisavel
-            label="Tipo"
-            opcoes={TIPOS_VTR}
-            valor={form.tipo}
-            onChange={(val) => setForm({ ...form, tipo: val })}
-            required
-          />
-
-          <div>
-            <label className="block text-[11px] font-bold text-slate-300 mb-1 uppercase">
-              Instituição Vinculada <span className="text-qth-orange">*</span>
-            </label>
-            <select
+            <SelectPesquisavel
+              label="Tipo"
+              opcoes={TIPOS_VTR}
+              valor={form.tipo}
+              disabled={!podeGerirEstruturaFrota}
+              onChange={(val) => setForm({ ...form, tipo: val })}
               required
-              value={form.instituicao_id}
-              onChange={(e) => setForm({ ...form, instituicao_id: e.target.value })}
-              className="w-full bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase focus:outline-none focus:border-qth-orange"
-            >
-              <option value="">SELECIONE A INSTITUIÇÃO</option>
-              {instituicoes.map((inst) => (
-                <option key={inst.id} value={inst.id}>
-                  {(inst.sigla ? `${inst.sigla} - ` : '') + inst.nome}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-bold text-slate-300 mb-1 uppercase">
-              KM Atual da Placa
-            </label>
-            <input
-              type="text"
-              inputMode="numeric"
-              placeholder="EX: 145200"
-              value={form.km_atual}
-              onChange={(e) =>
-                setForm({ ...form, km_atual: e.target.value.replace(/\D/g, '') })
-              }
-              className="w-full bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-qth-orange uppercase focus:outline-none focus:border-qth-orange"
             />
-          </div>
 
-          <SelectPesquisavel
-            label="UF Base"
-            opcoes={listaEstados}
-            valor={form.estado}
-            onChange={(val) => setForm({ ...form, estado: val, cidade: '' })}
-            required
-          />
+            <div>
+              <label className="block text-[11px] font-bold text-slate-300 mb-1 uppercase">
+                Instituição Vinculada <span className="text-qth-orange">*</span>
+              </label>
+              <select
+                required
+                disabled={!podeGerirEstruturaFrota}
+                value={form.instituicao_id}
+                onChange={(e) => setForm({ ...form, instituicao_id: e.target.value })}
+                className="w-full bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase disabled:opacity-60 focus:outline-none focus:border-qth-orange"
+              >
+                <option value="">SELECIONE A INSTITUIÇÃO</option>
+                {instituicoes.map((inst) => (
+                  <option key={inst.id} value={inst.id}>
+                    {(inst.sigla ? `${inst.sigla} - ` : '') + inst.nome}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-          <SelectPesquisavel
-            label="Cidade Base (Aceita Distrito)"
-            opcoes={listaCidades}
-            valor={form.cidade}
-            onChange={(val) => setForm({ ...form, cidade: val })}
-            permiteTextoLivre={true}
-            placeholder="EX: UMUARAMA OU LOVAT"
-            required
-          />
+            <div>
+              <label className="block text-[11px] font-bold text-slate-300 mb-1 uppercase">
+                KM Atual da Placa
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                disabled={!podeGerirEstruturaFrota}
+                placeholder="EX: 145200"
+                value={form.km_atual}
+                onChange={(e) =>
+                  setForm({ ...form, km_atual: e.target.value.replace(/\D/g, '') })
+                }
+                className="w-full bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-qth-orange uppercase disabled:opacity-60 focus:outline-none focus:border-qth-orange"
+              />
+            </div>
 
-          <SelectPesquisavel
-            label="Status Operacional"
-            opcoes={STATUS_VTR}
-            valor={form.status}
-            onChange={(val) => setForm({ ...form, status: val })}
-            required
-          />
+            <SelectPesquisavel
+              label="UF Base"
+              opcoes={listaEstados}
+              valor={form.estado}
+              disabled={!podeGerirEstruturaFrota}
+              onChange={(val) => setForm({ ...form, estado: val, cidade: '' })}
+              required
+            />
 
-          {!editandoId && previaCredencial.emailLogin && (
-            <div className="sm:col-span-2 lg:col-span-4 bg-qth-bg/70 border border-slate-700/80 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <span className="text-slate-300">
-                <strong className="text-qth-orange">E-MAIL DE LOGIN DO RECURSO:</strong>{' '}
-                {previaCredencial.emailLogin}
-              </span>
-              <span className="text-slate-300">
-                <strong className="text-qth-yellow">SENHA INICIAL PADRÃO:</strong>{' '}
-                {previaCredencial.senhaPadrao}
+            <SelectPesquisavel
+              label="Cidade Base (Aceita Distrito)"
+              opcoes={listaCidades}
+              valor={form.cidade}
+              disabled={!podeGerirEstruturaFrota}
+              onChange={(val) => setForm({ ...form, cidade: val })}
+              permiteTextoLivre={true}
+              placeholder="EX: UMUARAMA OU LOVAT"
+              required
+            />
+
+            <SelectPesquisavel
+              label="Status Operacional"
+              opcoes={STATUS_VTR}
+              valor={form.status}
+              onChange={(val) => setForm({ ...form, status: val })}
+              required
+            />
+
+            <div className="sm:col-span-2 lg:col-span-4 flex items-center justify-between gap-3 bg-qth-bg/60 border border-slate-700/70 rounded-lg px-3 py-2">
+              <label className="flex items-center gap-2 text-xs font-bold text-slate-200 uppercase cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.possui_app)}
+                  onChange={(e) => setForm({ ...form, possui_app: e.target.checked })}
+                  className="rounded border-slate-500 text-qth-orange focus:ring-qth-orange"
+                />
+                <span>Recurso possui aplicativo QTH Logs (desmarque para recurso externo manual)</span>
+              </label>
+              <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-slate-800 text-sky-300 border border-slate-600 uppercase">
+                {form.possui_app ? 'COM APP' : 'EXT (SEM APP)'}
               </span>
             </div>
-          )}
 
-          <div className="sm:col-span-2 lg:col-span-4 flex justify-end pt-1">
-            <button
-              type="submit"
-              disabled={salvando}
-              className="w-full sm:w-auto bg-qth-green hover:bg-green-700 disabled:opacity-50 text-white font-bold py-2 px-5 rounded-lg text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-            >
-              {editandoId ? <Save className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-              {salvando ? 'SALVANDO...' : editandoId ? 'SALVAR ALTERAÇÕES' : 'CADASTRAR VIATURA'}
-            </button>
+            {!editandoId && podeGerirEstruturaFrota && form.possui_app && previaCredencial.emailLogin && (
+              <div className="sm:col-span-2 lg:col-span-4 bg-qth-bg/70 border border-slate-700/80 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="text-slate-300">
+                  <strong className="text-qth-orange">E-MAIL DE LOGIN DO RECURSO:</strong>{' '}
+                  {previaCredencial.emailLogin}
+                </span>
+                <span className="text-slate-300">
+                  <strong className="text-qth-yellow">SENHA INICIAL PADRÃO:</strong>{' '}
+                  {previaCredencial.senhaPadrao}
+                </span>
+              </div>
+            )}
+
+            <div className="sm:col-span-2 lg:col-span-4 flex justify-end pt-1">
+              <button
+                type="submit"
+                disabled={salvando}
+                className="w-full sm:w-auto bg-qth-green hover:bg-green-700 disabled:opacity-50 text-white font-bold py-2 px-5 rounded-lg text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              >
+                {editandoId ? <Save className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+                {salvando ? 'SALVANDO...' : editandoId ? 'SALVAR ALTERAÇÕES' : 'CADASTRAR VIATURA'}
+              </button>
+            </div>
           </div>
-        </div>
 
-        {erro && (
-          <p className="text-xs text-red-400 bg-qth-red/15 border border-qth-red/40 p-2 rounded-lg">
-            {erro}
-          </p>
-        )}
-      </form>
+          {erro && (
+            <p className="text-xs text-red-400 bg-qth-red/15 border border-qth-red/40 p-2 rounded-lg">
+              {erro}
+            </p>
+          )}
+        </form>
+      )}
 
       {/* Pesquisa Global e Filtros da Aba FROTA */}
       <div className="bg-qth-card border border-slate-700/70 rounded-xl p-3.5 space-y-3">
@@ -918,51 +1244,84 @@ export default function PainelFrota({ perfil }) {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
           {viaturasFiltradas.map((vtr) => {
-            const placaExibicao = vtr.veiculo?.placa || vtr.placa
+            const placaExibicao = vtr.veiculo?.placa || vtr.placa || 'S/P'
             const kmExibicao = vtr.veiculo?.km_atual || vtr.km_atual || '0'
-            const nomeInstituicao = mapaInstituicoes[vtr.instituicao_id] || ''
+            const infoOp = obterInfoOperacionalVtr(vtr)
 
             return (
               <div
                 key={vtr.id}
                 className="bg-qth-card border border-slate-700/70 rounded-xl p-3.5 flex flex-col justify-between gap-3"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-base font-extrabold text-white">{vtr.prefixo}</span>
-                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-700 text-slate-200">
-                        {vtr.tipo}
-                      </span>
-                      {nomeInstituicao && (
-                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-900/50 text-sky-300 border border-sky-500/40 flex items-center gap-1">
+                <div className="space-y-1.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-base font-extrabold text-white">{vtr.prefixo}</span>
+                        {vtr.tipo && (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-700 text-slate-200">
+                            {vtr.tipo}
+                          </span>
+                        )}
+                        <span
+                          className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded border flex items-center gap-1 ${
+                            infoOp.comApp
+                              ? 'bg-sky-900/50 text-sky-300 border-sky-500/40'
+                              : 'bg-amber-950/60 text-amber-300 border-amber-500/40'
+                          }`}
+                        >
                           <Building2 className="w-2.5 h-2.5" />
-                          {nomeInstituicao}
+                          {infoOp.origemLabel}
                         </span>
-                      )}
+                      </div>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        PLACA: <strong className="text-slate-200">{placaExibicao}</strong> • {vtr.cidade || vtr.base_cidade} - {vtr.estado}
+                      </p>
                     </div>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      PLACA: <strong className="text-slate-200">{placaExibicao}</strong> • {vtr.cidade || vtr.base_cidade} - {vtr.estado}
-                    </p>
+
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full border shrink-0 uppercase ${infoOp.badgeClass}`}
+                    >
+                      {infoOp.statusExibicao}
+                    </span>
                   </div>
 
-                  <span
-                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${corStatus(
-                      vtr.status
-                    )}`}
-                  >
-                    {vtr.status}
-                  </span>
+                  {infoOp.comApp && infoOp.tripulantes.length > 0 && (
+                    <div className="bg-qth-bg/75 border border-slate-700/70 rounded-lg px-2.5 py-1.5 space-y-0.5">
+                      <p className="text-[9px] font-extrabold text-qth-orange uppercase flex items-center gap-1">
+                        <Users className="w-3 h-3" />
+                        Tripulação do Plantão
+                      </p>
+                      <p className="text-[10px] text-slate-200 leading-snug">
+                        {infoOp.tripulantes.join(' • ')}
+                      </p>
+                    </div>
+                  )}
                 </div>
 
-                <div className="flex items-center justify-between pt-2 border-t border-slate-700/60">
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-700/60">
                   <div className="flex items-center gap-1.5 text-xs text-qth-yellow font-bold">
                     <Gauge className="w-4 h-4" />
                     <span>KM: {kmExibicao}</span>
                   </div>
 
                   <div className="flex items-center gap-1.5">
-                    {podeGerirSenha && (
+                    {isRadioOperador && !podeGerirEstruturaFrota && (
+                      <select
+                        value={String(vtr.status || 'DISPONIVEL').toUpperCase()}
+                        onChange={(e) => handleAlterarStatusRapidoRadio(vtr, e.target.value)}
+                        className="bg-qth-bg border border-slate-600 rounded-lg px-2 py-1 text-[10px] font-bold text-white uppercase focus:outline-none focus:border-qth-orange cursor-pointer"
+                        title="Alterar status operacional"
+                      >
+                        {STATUS_VTR.map((st) => (
+                          <option key={st} value={st}>
+                            {st}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {podeGerirSenha && infoOp.comApp && (
                       <button
                         type="button"
                         onClick={() => abrirModalSenha(vtr)}
@@ -972,22 +1331,32 @@ export default function PainelFrota({ perfil }) {
                         <KeyRound className="w-3.5 h-3.5" />
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => iniciarEdicao(vtr)}
-                      className="p-1.5 rounded-lg bg-qth-blue/20 hover:bg-qth-blue text-blue-300 hover:text-white transition-colors cursor-pointer"
-                      title="Trocar Placa / Editar KM / Status / Instituição"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleExcluir(vtr)}
-                      className="p-1.5 rounded-lg bg-qth-red/20 hover:bg-qth-red text-red-300 hover:text-white transition-colors cursor-pointer"
-                      title="Remover Viatura"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+
+                    {podeEditarStatusOperacional && (
+                      <button
+                        type="button"
+                        onClick={() => iniciarEdicao(vtr)}
+                        className="p-1.5 rounded-lg bg-qth-blue/20 hover:bg-qth-blue text-blue-300 hover:text-white transition-colors cursor-pointer"
+                        title={
+                          podeGerirEstruturaFrota
+                            ? 'Trocar Placa / Editar KM / Status / Instituição'
+                            : 'Ajustar Status Operacional / Recurso Externo'
+                        }
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+
+                    {podeGerirEstruturaFrota && (
+                      <button
+                        type="button"
+                        onClick={() => handleExcluir(vtr)}
+                        className="p-1.5 rounded-lg bg-qth-red/20 hover:bg-qth-red text-red-300 hover:text-white transition-colors cursor-pointer"
+                        title="Remover Viatura"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -997,7 +1366,7 @@ export default function PainelFrota({ perfil }) {
       )}
 
       {/* Modal para Alterar ou Redefinir Senha do Recurso (Coordenadores / Gestores) */}
-      {vtrSenhaAlvo && credModalSenha && (
+      {vtrSenhaAlvo && credModalSenha && podeGerirSenha && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <form
             onSubmit={handleSalvarNovaSenha}

@@ -63,7 +63,7 @@ export default function FormNovaOcorrencia({
                     <input
                         type="text"
                         required
-                        placeholder="EX: 202600145"
+                        placeholder="EX: 000001"
                         value={formNova.numero_ocorrencia}
                         onChange={(e) =>
                             setFormNova({
@@ -81,7 +81,7 @@ export default function FormNovaOcorrencia({
                     </label>
                     <input
                         type="text"
-                        placeholder="EX: MARIA SOUZA"
+                        placeholder="EX: FULANO DE TAL"
                         value={formNova.solicitante_nome}
                         onChange={(e) =>
                             setFormNova({
@@ -99,7 +99,7 @@ export default function FormNovaOcorrencia({
                     </label>
                     <input
                         type="text"
-                        placeholder="EX: (44) 99999-0000"
+                        placeholder="EX: (00) 90000-0000"
                         value={formNova.solicitante_telefone}
                         onChange={(e) =>
                             setFormNova({ ...formNova, solicitante_telefone: e.target.value })

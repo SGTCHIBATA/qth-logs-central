@@ -46,7 +46,7 @@ export default function Login() {
             QTH LOGS
           </h1>
           <p className="text-xs text-slate-400 mt-1 text-center">
-            Central de Regulação • CIUENP / SAMU 192
+            Central de Regulação e Despacho
           </p>
         </div>
 
@@ -90,7 +90,7 @@ export default function Login() {
           <div className="flex items-start gap-2 bg-slate-800/70 border border-slate-700 text-slate-300 text-[11px] p-2.5 rounded-lg">
             <Info className="w-4 h-4 text-qth-orange shrink-0 mt-0.5" />
             <span>
-              <strong>Primeiro acesso:</strong> a senha inicial corresponde ao seu número de matrícula precedido de <strong>@</strong> (ex: <strong>@49300</strong>).
+              <strong>Primeiro acesso:</strong> a senha inicial corresponde ao seu número de matrícula precedido de <strong>@</strong> (ex: <strong>@12345</strong>).
             </span>
           </div>
 

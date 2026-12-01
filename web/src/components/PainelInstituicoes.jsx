@@ -305,7 +305,7 @@ export default function PainelInstituicoes({ perfilLogado }) {
             <input
               type="text"
               required
-              placeholder="EX: SAMU NOROESTE DO PARANÁ"
+              placeholder="EX: INSTITUIÇÃO REGIONAL DE SAÚDE"
               value={form.nome}
               onChange={(e) => setForm({ ...form, nome: e.target.value.toUpperCase() })}
               className="w-full bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase"
@@ -318,7 +318,7 @@ export default function PainelInstituicoes({ perfilLogado }) {
             </label>
             <input
               type="text"
-              placeholder="EX: CIUENP / SAMU-NW"
+              placeholder="EX: INST-01"
               value={form.sigla}
               onChange={(e) => setForm({ ...form, sigla: e.target.value.toUpperCase() })}
               className="w-full bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase"

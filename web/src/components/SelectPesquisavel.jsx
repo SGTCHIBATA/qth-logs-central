@@ -202,13 +202,12 @@ export default function SelectPesquisavel({
                                     e.preventDefault()
                                     selecionarOpcao(opt)
                                 }}
-                                className={`px-3 py-2 text-xs font-semibold cursor-pointer transition-colors ${
-                                    destacado
+                                className={`px-3 py-2 text-xs font-semibold cursor-pointer transition-colors ${destacado
                                         ? 'bg-qth-orange text-white'
                                         : selecionado
                                             ? 'bg-qth-orange/30 text-white'
                                             : 'text-slate-200 hover:bg-slate-700/80'
-                                }`}
+                                    }`}
                             >
                                 {opt}
                             </li>

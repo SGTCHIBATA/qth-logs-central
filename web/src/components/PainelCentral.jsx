@@ -49,6 +49,24 @@ import {
 
 const AbaPlantoesTripulacoes = lazy(() => import('./AbaPlantoesTripulacoes'))
 
+const JANELA_PING_ONLINE_MS = 90_000
+
+function isVtrComApp(vtr) {
+    if (!vtr) return true
+    if (vtr.possui_app === false) return false
+    const tipo = String(vtr.tipo || '').trim().toUpperCase()
+    if (tipo === 'EXTERNO' || tipo === 'APOIO EXTERNO') return false
+    return true
+}
+
+function isVtrOnlineApp(vtr) {
+    if (!isVtrComApp(vtr)) return false
+    if (!vtr?.app_logado) return false
+    if (!vtr?.ultimo_ping_em) return true
+    const ts = new Date(vtr.ultimo_ping_em).getTime()
+    if (Number.isNaN(ts)) return true
+    return Date.now() - ts <= JANELA_PING_ONLINE_MS
+}
 
 export default function PainelCentral({ perfil }) {
     const isMaster = Boolean(perfil?.is_platform_owner)
@@ -284,7 +302,7 @@ export default function PainelCentral({ perfil }) {
         let queryEmp = supabase.from('ocorrencia_viaturas').select('*').order('criado_em', { ascending: true })
         let queryVtr = supabase
             .from('viaturas')
-            .select('id, prefixo, tipo, cidade, base_cidade, estado, status, km_atual, instituicao_id')
+            .select('id, prefixo, tipo, cidade, base_cidade, estado, status, km_atual, instituicao_id, possui_app, app_logado, ultimo_ping_em')
             .order('prefixo', { ascending: true })
         let queryRem = supabase
             .from('viatura_remanejamentos')
@@ -360,7 +378,7 @@ export default function PainelCentral({ perfil }) {
                             atual.h_saida_saude !== bancoObj.h_saida_saude ||
                             atual.h_encerramento !== bancoObj.h_encerramento ||
                             JSON.stringify(atual.pacientes_detalhes || []) !==
-                                JSON.stringify(bancoObj.pacientes_detalhes || [])
+                            JSON.stringify(bancoObj.pacientes_detalhes || [])
 
                         if (mudouAlgo) {
                             proximo[emp.id] = bancoObj
@@ -682,9 +700,9 @@ export default function PainelCentral({ perfil }) {
             ocorrencias,
             viaturas,
             viaturaParaEmpenhar: prefixoSub,
-            setViaturaParaEmpenhar: () => {},
-            setEditRadio: () => {},
-            setEditRegulador: () => {},
+            setViaturaParaEmpenhar: () => { },
+            setEditRadio: () => { },
+            setEditRegulador: () => { },
             setOcorrencias,
             setSalvandoSecao,
             setMensagemModal,
@@ -935,15 +953,21 @@ export default function PainelCentral({ perfil }) {
         return [...base]
             .map((v) => {
                 const prefixoUpper = (v.prefixo || '').toUpperCase().trim()
-                const statusUpper = (v.status || 'DISPONIVEL').toUpperCase().trim()
-                const grupo = obterGrupoDisponibilidadeVtr(statusUpper)
+                const comApp = isVtrComApp(v)
+                const onlineApp = isVtrOnlineApp(v)
+                const statusBruto = (v.status || 'DISPONIVEL').toUpperCase().trim()
+                const statusEfetivo =
+                    comApp && !onlineApp && ['DISPONIVEL', 'QTI BASE QAP'].includes(statusBruto)
+                        ? 'OFFLINE'
+                        : statusBruto
+                const grupo = obterGrupoDisponibilidadeVtr(statusEfetivo)
                 return {
                     ...v,
                     prefixoUpper,
-                    statusUpper,
+                    statusUpper: statusEfetivo,
                     grupo,
-                    instituicaoSigla: mapaInstituicoes[v.instituicao_id] || '',
-                    meta: obterEstiloRecursoMiniPainel(statusUpper),
+                    instituicaoSigla: comApp ? (mapaInstituicoes[v.instituicao_id] || 'EXT') : 'EXT',
+                    meta: obterEstiloRecursoMiniPainel(statusEfetivo),
                 }
             })
             .sort((a, b) => {
@@ -1821,7 +1845,16 @@ export default function PainelCentral({ perfil }) {
             prefixoOverride,
             solicitacaoContexto,
             onEmpenhoConcluido: ({ ocorrenciaAnterior }) => {
-                if (ocorrenciaAnterior?.ocorrenciaId) {
+                const empenhoAnteriorObj = ocorrenciaAnterior?.empenhoAnteriorId
+                    ? empenhos.find((e) => e.id === ocorrenciaAnterior.empenhoAnteriorId)
+                    : null
+                const statusAnt = String(empenhoAnteriorObj?.status_empenho || '').trim().toUpperCase()
+                const estavaEmQta =
+                    Boolean(empenhoAnteriorObj?.em_qta_orfao) ||
+                    statusAnt === 'QTA' ||
+                    statusAnt.includes('[QTA]')
+
+                if (ocorrenciaAnterior?.ocorrenciaId && !estavaEmQta) {
                     setViaturaSubstitutaOrfa('')
                     setPromptOcorrenciaOrfa(ocorrenciaAnterior)
                 }
@@ -2234,6 +2267,8 @@ export default function PainelCentral({ perfil }) {
                                     const qtdVit = Math.max(1, parseInt(oc.numero_vitimas, 10) || 1)
                                     const balancoCard = calcularBalancoVitimas(oc, vtrsOc)
                                     const nomeConsorcio = mapaInstituicoes[oc.instituicao_id] || ''
+                                    const isFinalizadaCard = String(oc.status_ocorrencia || '').toUpperCase() === 'FINALIZADA'
+                                    const qtaPendenteCard = Boolean(oc.encerrada_com_qta_pendente)
 
                                     return (
                                         <div
@@ -2264,6 +2299,11 @@ export default function PainelCentral({ perfil }) {
                                                         <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-600 uppercase">
                                                             {oc.status_ocorrencia}
                                                         </span>
+                                                        {isFinalizadaCard && qtaPendenteCard && (
+                                                            <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/50 uppercase">
+                                                                QTA PENDENTE
+                                                            </span>
+                                                        )}
                                                         {oc.protocolo_imv ? (
                                                             <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-qth-red text-white uppercase">
                                                                 IMV ATIVO
@@ -2323,12 +2363,18 @@ export default function PainelCentral({ perfil }) {
                                                     ) : (
                                                         vtrsOc.map((emp) => {
                                                             const totalCorEmp = somarCoresVtr(emp.vitimas_cores)
+                                                            const stEmpUpper = String(emp.status_empenho || '').trim().toUpperCase()
+                                                            const marcaQta = Boolean(emp.em_qta_orfao) || stEmpUpper === 'QTA' || stEmpUpper.includes('[QTA]')
+                                                            const statusBadge =
+                                                                marcaQta && !stEmpUpper.includes('[QTA]')
+                                                                    ? `${stEmpUpper} [QTA]`
+                                                                    : stEmpUpper
                                                             return (
                                                                 <span
                                                                     key={emp.id}
                                                                     className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-qth-blue/25 text-blue-200 border border-blue-500/40 uppercase"
                                                                 >
-                                                                    {emp.prefixo} ({emp.status_empenho}
+                                                                    {emp.prefixo} ({statusBadge}
                                                                     {totalCorEmp > 0 ? ` • ${totalCorEmp} VÍTIMA(S)` : ''})
                                                                 </span>
                                                             )
@@ -2400,16 +2446,15 @@ export default function PainelCentral({ perfil }) {
                                             key={vtr.id}
                                             type="button"
                                             onClick={() => setViaturaSubstitutaOrfa(prefUpper)}
-                                            className={`w-full px-3 py-2 rounded-lg border text-left flex items-center justify-between gap-2 text-xs font-extrabold uppercase cursor-pointer transition-all ${
-                                                selecionada
+                                            className={`w-full px-3 py-2 rounded-lg border text-left flex items-center justify-between gap-2 text-xs font-extrabold uppercase cursor-pointer transition-all ${selecionada
                                                     ? 'bg-qth-orange/25 border-qth-orange text-white ring-1 ring-qth-orange'
                                                     : 'bg-qth-bg/80 border-slate-700 text-slate-200 hover:border-slate-500'
-                                            }`}
+                                                }`}
                                         >
                                             <span>
                                                 {prefUpper}{' '}
                                                 <span className="text-[10px] font-bold text-slate-400">
-- {vtr.tipo || 'VTR'} • {vtr.base_cidade || vtr.cidade || ''}
+                                                    - {vtr.tipo || 'VTR'} • {vtr.base_cidade || vtr.cidade || ''}
                                                 </span>
                                             </span>
                                             <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-emerald-300 border border-emerald-500/40">
@@ -2472,6 +2517,8 @@ export default function PainelCentral({ perfil }) {
                 cidadesEditTarmOrig={cidadesEditTarmOrig}
                 cidadesEditTarmDest={cidadesEditTarmDest}
                 empenhosDaOcorrencia={empenhosDaOcorrencia}
+                todosEmpenhos={empenhos}
+                ocorrencias={ocorrencias}
                 evolucoesDaOcorrencia={evolucoesDaOcorrencia}
                 viaturas={viaturas}
                 remanejamentos={remanejamentos}
