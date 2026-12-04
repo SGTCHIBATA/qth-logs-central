@@ -618,7 +618,7 @@ export default function PainelGestor({ perfilLogado }) {
                 <input
                   type="text"
                   required
-                  placeholder="EX: 49300"
+                  placeholder="EX: 12345"
                   value={formNovo.matricula}
                   onChange={(e) =>
                     setFormNovo({ ...formNovo, matricula: e.target.value.toUpperCase() })

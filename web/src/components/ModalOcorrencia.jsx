@@ -47,7 +47,7 @@ function formatarTripulacaoResumo(trip) {
 
     const estagios = normalizarListaTripulacao(trip.estagios || trip.estagio)
     if (estagios.length > 0) {
-        itens.push(`ESTÁGIO OPERACIONAL: ${estagios.join(', ')}`)
+        itens.push(`ESTÁGIO: ${estagios.join(', ')}`)
     }
 
     const alunos = normalizarListaTripulacao(trip.alunos || trip.aluno)
@@ -82,6 +82,8 @@ export default function ModalOcorrencia({
     cidadesEditTarmOrig,
     cidadesEditTarmDest,
     empenhosDaOcorrencia,
+    todosEmpenhos = [],
+    ocorrencias = [],
     evolucoesDaOcorrencia,
     viaturas,
     remanejamentos = [],
@@ -134,22 +136,39 @@ export default function ModalOcorrencia({
     }
 
     const nomeConsorcioOc = mapaInstituicoes[ocorrenciaSelecionada.instituicao_id] || ''
+    const isFinalizada = String(ocorrenciaSelecionada.status_ocorrencia || '').toUpperCase() === 'FINALIZADA'
+    const encComQtaPendente = Boolean(ocorrenciaSelecionada.encerrada_com_qta_pendente)
 
     function obterPlantaoDoEmpenho(emp) {
         if (!Array.isArray(plantoesAtivos) || plantoesAtivos.length === 0) return null
         if (emp?.plantao_id) {
-            const porId = plantoesAtivos.find((p) => p.id === emp.plantao_id)
+            const porId = plantoesAtivos.find((p) => p.id === emp.plantao_id && String(p.status || 'ATIVO').toUpperCase() === 'ATIVO')
             if (porId) return porId
         }
         return (
             plantoesAtivos.find(
                 (p) =>
-                    (emp?.viatura_id && p.viatura_id === emp.viatura_id) ||
-                    (emp?.prefixo &&
-                        String(p.prefixo || '').trim().toUpperCase() ===
-                        String(emp.prefixo || '').trim().toUpperCase())
+                    String(p.status || 'ATIVO').toUpperCase() === 'ATIVO' &&
+                    ((emp?.viatura_id && p.viatura_id === emp.viatura_id) ||
+                        (emp?.prefixo &&
+                            String(p.prefixo || '').trim().toUpperCase() ===
+                            String(emp.prefixo || '').trim().toUpperCase()))
             ) || null
         )
+    }
+
+    function recursoPossuiApp(emp) {
+        const vtr = (viaturas || []).find(
+            (v) =>
+                (emp?.viatura_id && v.id === emp.viatura_id) ||
+                (emp?.prefixo &&
+                    String(v.prefixo || '').trim().toUpperCase() ===
+                    String(emp.prefixo || '').trim().toUpperCase())
+        )
+        if (!vtr) return true
+        if (vtr.possui_app === false) return false
+        const tipo = String(vtr.tipo || '').trim().toUpperCase()
+        return tipo !== 'EXTERNO' && tipo !== 'APOIO EXTERNO'
     }
 
     return (
@@ -176,6 +195,16 @@ export default function ModalOcorrencia({
                             <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-slate-800 text-qth-orange border border-slate-600 uppercase">
                                 STATUS: {ocorrenciaSelecionada.status_ocorrencia}
                             </span>
+                            {isFinalizada && encComQtaPendente && (
+                                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/50 uppercase">
+                                    QTA PENDENTE • GRAVAÇÃO SILENCIOSA ATIVA
+                                </span>
+                            )}
+                            {isFinalizada && !encComQtaPendente && (
+                                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-slate-700 text-slate-200 border border-slate-500 uppercase">
+                                    ENCERRADA • ESCRITA BLOQUEADA
+                                </span>
+                            )}
                             {ocorrenciaSelecionada.protocolo_imv && (
                                 <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-qth-red text-white uppercase">
                                     PROTOCOLO IMV ATIVO
@@ -337,7 +366,7 @@ export default function ModalOcorrencia({
                                 </div>
                             </div>
 
-                            {/* Tripulação por Viatura Empenhada (Somente Leitura) */}
+                            {/* Tripulação por Viatura Empenhada com App (Somente Leitura) */}
                             {empenhosDaOcorrencia.length > 0 && (
                                 <div className="bg-qth-bg/70 border border-slate-700/70 rounded-xl p-3 space-y-2.5">
                                     <h4 className="text-xs font-extrabold text-white uppercase flex items-center gap-1.5">
@@ -346,8 +375,10 @@ export default function ModalOcorrencia({
                                     </h4>
                                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                                         {empenhosDaOcorrencia.map((emp) => {
-                                            const pl = obterPlantaoDoEmpenho(emp)
-                                            const itensTrip = formatarTripulacaoResumo(pl?.tripulacao)
+                                            const temApp = recursoPossuiApp(emp)
+                                            const pl = temApp ? obterPlantaoDoEmpenho(emp) : null
+                                            const itensTrip = temApp ? formatarTripulacaoResumo(pl?.tripulacao) : []
+                                            const marcaQta = Boolean(emp.em_qta_orfao) || String(emp.status_empenho || '').toUpperCase().includes('[QTA]')
                                             return (
                                                 <div
                                                     key={emp.id}
@@ -358,12 +389,16 @@ export default function ModalOcorrencia({
                                                             {emp.prefixo}
                                                         </span>
                                                         <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-800 text-qth-orange border border-slate-600 uppercase">
-                                                            {emp.status_empenho}
+                                                            {emp.status_empenho}{marcaQta && !String(emp.status_empenho || '').toUpperCase().includes('[QTA]') ? ' [QTA]' : ''}
                                                         </span>
                                                     </div>
-                                                    {itensTrip.length === 0 ? (
+                                                    {!temApp ? (
                                                         <p className="text-[11px] text-slate-400">
-                                                            Tripulação não informada para este recurso.
+                                                            Recurso externo sem aplicativo (gerenciado manualmente).
+                                                        </p>
+                                                    ) : itensTrip.length === 0 ? (
+                                                        <p className="text-[11px] text-slate-400">
+                                                            Tripulação não informada para este plantão.
                                                         </p>
                                                     ) : (
                                                         <ul className="text-[11px] text-slate-200 space-y-0.5">
@@ -542,6 +577,8 @@ export default function ModalOcorrencia({
                         <AbaRadioOperador
                             ocorrenciaSelecionada={ocorrenciaSelecionada}
                             empenhosDaOcorrencia={empenhosDaOcorrencia}
+                            todosEmpenhos={todosEmpenhos}
+                            ocorrencias={ocorrencias}
                             viaturas={viaturas}
                             remanejamentos={remanejamentos}
                             plantoesAtivos={plantoesAtivos}

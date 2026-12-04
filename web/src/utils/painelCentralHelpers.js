@@ -16,14 +16,14 @@ export const PRIORIDADES = [
   {
     id: 'ALTA',
     label: 'ALTA',
-    badge: 'bg-qth-orange/25 text-orange-300 border-qth-orange',
+    badge: 'bg-qth-orange/25 text-qth-orange border-qth-orange',
     card: 'border-qth-orange/80 hover:border-qth-orange',
     btnAtivo: 'bg-qth-orange text-white border-orange-300',
   },
   {
     id: 'CRITICA',
     label: 'CRÍTICA / EMERGÊNCIA',
-    badge: 'bg-qth-red/30 text-red-200 border-qth-red animate-pulse',
+    badge: 'bg-qth-red/30 text-qth-red border-qth-red animate-pulse',
     card: 'border-qth-red bg-qth-red/10 shadow-lg shadow-qth-red/15 hover:border-red-400',
     btnAtivo: 'bg-qth-red text-white border-red-300',
   },
@@ -253,7 +253,7 @@ export function inferirStatusPorHorario(chaveHorario, valorHorario, statusAtual 
     h_saida_qth: 'QTI UNIDADE SAUDE',
     h_chegada_saude: 'NA UNIDADE SAUDE',
     h_saida_saude: 'EM ANDAMENTO',
-    h_encerramento: 'QTI BASE QAP',
+    h_encerramento: 'CONCLUIDA',
   }
   return mapa[chaveHorario] || statusAtual || 'ACIONADA'
 }
@@ -473,7 +473,6 @@ export function construirUrlRota(oc) {
   const urb = [
     oc.via1 && oc.via2 ? `${oc.via1} com ${oc.via2}` : oc.via1,
     oc.numero_end,
-    oc.bairro,
     oc.cidade_urb,
     oc.estado,
   ]

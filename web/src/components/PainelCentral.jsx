@@ -4,6 +4,7 @@ import { registrarAuditoria, registrarAlteracoesEmLote } from '../lib/auditoria'
 import FiltroMultiSelecao from './FiltroMultiSelecao'
 import FormNovaOcorrencia from './FormNovaOcorrencia'
 import ModalOcorrencia from './ModalOcorrencia'
+import NotificacoesRecusaVtr from './NotificacoesRecusaVtr'
 import cidadesData from '../data/cidades.json'
 import {
     PRIORIDADES,
@@ -49,6 +50,24 @@ import {
 
 const AbaPlantoesTripulacoes = lazy(() => import('./AbaPlantoesTripulacoes'))
 
+const JANELA_PING_ONLINE_MS = 90_000
+
+function isVtrComApp(vtr) {
+    if (!vtr) return true
+    if (vtr.possui_app === false) return false
+    const tipo = String(vtr.tipo || '').trim().toUpperCase()
+    if (tipo === 'EXTERNO' || tipo === 'APOIO EXTERNO') return false
+    return true
+}
+
+function isVtrOnlineApp(vtr) {
+    if (!isVtrComApp(vtr)) return false
+    if (!vtr?.app_logado) return false
+    if (!vtr?.ultimo_ping_em) return true
+    const ts = new Date(vtr.ultimo_ping_em).getTime()
+    if (Number.isNaN(ts)) return true
+    return Date.now() - ts <= JANELA_PING_ONLINE_MS
+}
 
 export default function PainelCentral({ perfil }) {
     const isMaster = Boolean(perfil?.is_platform_owner)
@@ -99,6 +118,9 @@ export default function PainelCentral({ perfil }) {
     const [plantoesAtivos, setPlantoesAtivos] = useState([])
     const [instituicoes, setInstituicoes] = useState([])
     const [carregando, setCarregando] = useState(true)
+
+    const [notificacoesRecusaFechadas, setNotificacoesRecusaFechadas] = useState([])
+    const [notificacoesRecusaReempenhadas, setNotificacoesRecusaReempenhadas] = useState([])
 
     const [promptOcorrenciaOrfa, setPromptOcorrenciaOrfa] = useState(null)
     const [viaturaSubstitutaOrfa, setViaturaSubstitutaOrfa] = useState('')
@@ -284,7 +306,7 @@ export default function PainelCentral({ perfil }) {
         let queryEmp = supabase.from('ocorrencia_viaturas').select('*').order('criado_em', { ascending: true })
         let queryVtr = supabase
             .from('viaturas')
-            .select('id, prefixo, tipo, cidade, base_cidade, estado, status, km_atual, instituicao_id')
+            .select('id, prefixo, tipo, cidade, base_cidade, estado, status, km_atual, instituicao_id, possui_app, app_logado, ultimo_ping_em')
             .order('prefixo', { ascending: true })
         let queryRem = supabase
             .from('viatura_remanejamentos')
@@ -330,6 +352,7 @@ export default function PainelCentral({ perfil }) {
             setRascunhosVtr((prev) => {
                 const proximo = { ...prev }
                 for (const emp of dataEmp) {
+                    const pacsNormalizados = normalizarPacientesVtr(emp.pacientes_detalhes)
                     const bancoObj = {
                         status_empenho: emp.status_empenho || 'ACIONADA',
                         km_saida: emp.km_saida || '',
@@ -341,22 +364,28 @@ export default function PainelCentral({ perfil }) {
                         h_chegada_saude: emp.h_chegada_saude || '',
                         h_saida_saude: emp.h_saida_saude || '',
                         h_encerramento: emp.h_encerramento || '',
-                        pacientes_detalhes: normalizarPacientesVtr(emp.pacientes_detalhes),
+                        pacientes_detalhes: pacsNormalizados,
                     }
-                    if (!proximo[emp.id]) {
+                    const atual = proximo[emp.id]
+                    if (!atual) {
                         proximo[emp.id] = bancoObj
-                    } else if (emp.status_empenho && emp.status_empenho !== proximo[emp.id].status_empenho) {
-                        proximo[emp.id] = {
-                            ...proximo[emp.id],
-                            status_empenho: emp.status_empenho,
-                            h_acionamento: emp.h_acionamento || proximo[emp.id].h_acionamento,
-                            h_saida_base: emp.h_saida_base || proximo[emp.id].h_saida_base,
-                            h_chegada_qth: emp.h_chegada_qth || proximo[emp.id].h_chegada_qth,
-                            h_saida_qth: emp.h_saida_qth || proximo[emp.id].h_saida_qth,
-                            h_chegada_saude: emp.h_chegada_saude || proximo[emp.id].h_chegada_saude,
-                            h_saida_saude: emp.h_saida_saude || proximo[emp.id].h_saida_saude,
-                            h_encerramento: emp.h_encerramento || proximo[emp.id].h_encerramento,
-                            pacientes_detalhes: normalizarPacientesVtr(emp.pacientes_detalhes),
+                    } else {
+                        const mudouAlgo =
+                            atual.status_empenho !== bancoObj.status_empenho ||
+                            atual.km_saida !== bancoObj.km_saida ||
+                            atual.km_chegada !== bancoObj.km_chegada ||
+                            atual.h_acionamento !== bancoObj.h_acionamento ||
+                            atual.h_saida_base !== bancoObj.h_saida_base ||
+                            atual.h_chegada_qth !== bancoObj.h_chegada_qth ||
+                            atual.h_saida_qth !== bancoObj.h_saida_qth ||
+                            atual.h_chegada_saude !== bancoObj.h_chegada_saude ||
+                            atual.h_saida_saude !== bancoObj.h_saida_saude ||
+                            atual.h_encerramento !== bancoObj.h_encerramento ||
+                            JSON.stringify(atual.pacientes_detalhes || []) !==
+                            JSON.stringify(bancoObj.pacientes_detalhes || [])
+
+                        if (mudouAlgo) {
+                            proximo[emp.id] = bancoObj
                         }
                     }
                 }
@@ -369,6 +398,122 @@ export default function PainelCentral({ perfil }) {
         if (dataPl) setPlantoesAtivos(dataPl)
         if (dataInst) setInstituicoes(dataInst)
         setCarregando(false)
+    }
+
+    const notificacoesRecusaAtivas = useMemo(() => {
+        if (!podeEditarRadio || !Array.isArray(empenhos) || empenhos.length === 0) {
+            return []
+        }
+
+        const ocPorId = new Map((ocorrencias || []).map((o) => [o.id, o]))
+        const nomeUsuarioAtual = String(perfil?.nome_completo || '').trim().toUpperCase()
+        const idUsuarioAtual = String(perfil?.id || '').trim()
+
+        return empenhos
+            .filter((emp) => {
+                if (!emp?.id) return false
+                if (notificacoesRecusaFechadas.includes(emp.id)) return false
+                if (notificacoesRecusaReempenhadas.includes(emp.id)) return false
+
+                const st = String(emp.status_empenho || '').trim().toUpperCase()
+                const dir = emp.direcionamento_solicitacao || {}
+                if (st !== 'CANCELADA' || !dir?.recusado_condutor) return false
+
+                const empPorId = String(emp.empenhado_por || '').trim()
+                const empPorNome = String(emp.empenhado_por_nome || '').trim().toUpperCase()
+
+                if (empPorId && idUsuarioAtual) {
+                    return empPorId === idUsuarioAtual
+                }
+                if (empPorNome && nomeUsuarioAtual) {
+                    return empPorNome === nomeUsuarioAtual
+                }
+                return true
+            })
+            .map((emp) => {
+                const oc = ocPorId.get(emp.ocorrencia_id) || null
+                return {
+                    id: emp.id,
+                    empenho: emp,
+                    ocorrencia: oc,
+                    prefixo: emp.prefixo || '',
+                    numeroOcorrencia: oc?.numero_ocorrencia || '',
+                    motivo: oc?.motivo || '',
+                }
+            })
+    }, [
+        podeEditarRadio,
+        empenhos,
+        ocorrencias,
+        perfil?.id,
+        perfil?.nome_completo,
+        notificacoesRecusaFechadas,
+        notificacoesRecusaReempenhadas,
+    ])
+
+    function fecharNotificacaoRecusa(notifId) {
+        if (!notifId) return
+        setNotificacoesRecusaFechadas((prev) => (prev.includes(notifId) ? prev : [...prev, notifId]))
+    }
+
+    async function handleReempenharNotificacaoRecusa(notif, textoMensagem = '') {
+        if (!podeEditarRadio || !notif?.empenho) return
+        const emp = notif.empenho
+        const prefixoAlvo = String(emp.prefixo || notif.prefixo || '').trim().toUpperCase()
+        if (!prefixoAlvo) return
+
+        const ocAlvo =
+            notif.ocorrencia ||
+            ocorrencias.find((o) => o.id === emp.ocorrencia_id) || {
+                id: emp.ocorrencia_id,
+                numero_ocorrencia: notif.numeroOcorrencia || '',
+                instituicao_id: emp.instituicao_id || instituicaoId || null,
+                status_ocorrencia: 'PENDENTE',
+                recursos_solicitados: [],
+            }
+
+        const empsDaOcAlvo = empenhos.filter((e) => e.ocorrencia_id === ocAlvo.id)
+
+        await executarEmpenharViatura({
+            perfil,
+            podeEditarRadio,
+            ocorrenciaSelecionada: ocAlvo,
+            empenhosDaOcorrencia: empsDaOcAlvo,
+            todosEmpenhos: empenhos,
+            ocorrencias,
+            viaturas,
+            viaturaParaEmpenhar: prefixoAlvo,
+            setViaturaParaEmpenhar: () => { },
+            setEditRadio: () => { },
+            setEditRegulador: () => { },
+            setOcorrencias,
+            setSalvandoSecao,
+            setMensagemModal,
+            horaAtualHhMm,
+            normalizarRecursosSolicitados,
+            carregarTudo,
+            prefixoOverride: prefixoAlvo,
+            motivoReempenho: textoMensagem,
+        })
+
+        setNotificacoesRecusaReempenhadas((prev) =>
+            prev.includes(notif.id) ? prev : [...prev, notif.id]
+        )
+    }
+
+    function handleSelecionarOutroRecursoRecusa(notif) {
+        if (!notif) return
+        fecharNotificacaoRecusa(notif.id)
+
+        const ocAlvo =
+            notif.ocorrencia || ocorrencias.find((o) => o.id === notif.empenho?.ocorrencia_id)
+
+        if (ocAlvo) {
+            abrirOcorrencia(ocAlvo, 'RADIO_OPERADOR')
+        } else if (notif.empenho?.ocorrencia_id) {
+            setOcorrenciaSelecionadaId(notif.empenho.ocorrencia_id)
+            setAbaInterna('RADIO_OPERADOR')
+        }
     }
 
     async function handleAlterarPrioridadeImediata(novaPrioridade) {
@@ -675,9 +820,9 @@ export default function PainelCentral({ perfil }) {
             ocorrencias,
             viaturas,
             viaturaParaEmpenhar: prefixoSub,
-            setViaturaParaEmpenhar: () => {},
-            setEditRadio: () => {},
-            setEditRegulador: () => {},
+            setViaturaParaEmpenhar: () => { },
+            setEditRadio: () => { },
+            setEditRegulador: () => { },
             setOcorrencias,
             setSalvandoSecao,
             setMensagemModal,
@@ -928,15 +1073,21 @@ export default function PainelCentral({ perfil }) {
         return [...base]
             .map((v) => {
                 const prefixoUpper = (v.prefixo || '').toUpperCase().trim()
-                const statusUpper = (v.status || 'DISPONIVEL').toUpperCase().trim()
-                const grupo = obterGrupoDisponibilidadeVtr(statusUpper)
+                const comApp = isVtrComApp(v)
+                const onlineApp = isVtrOnlineApp(v)
+                const statusBruto = (v.status || 'DISPONIVEL').toUpperCase().trim()
+                const statusEfetivo =
+                    comApp && !onlineApp && ['DISPONIVEL', 'QTI BASE QAP'].includes(statusBruto)
+                        ? 'OFFLINE'
+                        : statusBruto
+                const grupo = obterGrupoDisponibilidadeVtr(statusEfetivo)
                 return {
                     ...v,
                     prefixoUpper,
-                    statusUpper,
+                    statusUpper: statusEfetivo,
                     grupo,
-                    instituicaoSigla: mapaInstituicoes[v.instituicao_id] || '',
-                    meta: obterEstiloRecursoMiniPainel(statusUpper),
+                    instituicaoSigla: comApp ? (mapaInstituicoes[v.instituicao_id] || 'EXT') : 'EXT',
+                    meta: obterEstiloRecursoMiniPainel(statusEfetivo),
                 }
             })
             .sort((a, b) => {
@@ -1792,7 +1943,7 @@ export default function PainelCentral({ perfil }) {
         setSalvandoSecao(false)
     }
 
-    async function handleEmpenharViatura(prefixoOverride = null, solicitacaoContexto = null) {
+    async function handleEmpenharViatura(prefixoOverride = null, solicitacaoContexto = null, motivoReempenho = '') {
         return executarEmpenharViatura({
             perfil,
             podeEditarRadio,
@@ -1813,8 +1964,18 @@ export default function PainelCentral({ perfil }) {
             carregarTudo,
             prefixoOverride,
             solicitacaoContexto,
+            motivoReempenho,
             onEmpenhoConcluido: ({ ocorrenciaAnterior }) => {
-                if (ocorrenciaAnterior?.ocorrenciaId) {
+                const empenhoAnteriorObj = ocorrenciaAnterior?.empenhoAnteriorId
+                    ? empenhos.find((e) => e.id === ocorrenciaAnterior.empenhoAnteriorId)
+                    : null
+                const statusAnt = String(empenhoAnteriorObj?.status_empenho || '').trim().toUpperCase()
+                const estavaEmQta =
+                    Boolean(empenhoAnteriorObj?.em_qta_orfao) ||
+                    statusAnt === 'QTA' ||
+                    statusAnt.includes('[QTA]')
+
+                if (ocorrenciaAnterior?.ocorrenciaId && !estavaEmQta) {
                     setViaturaSubstitutaOrfa('')
                     setPromptOcorrenciaOrfa(ocorrenciaAnterior)
                 }
@@ -2227,6 +2388,8 @@ export default function PainelCentral({ perfil }) {
                                     const qtdVit = Math.max(1, parseInt(oc.numero_vitimas, 10) || 1)
                                     const balancoCard = calcularBalancoVitimas(oc, vtrsOc)
                                     const nomeConsorcio = mapaInstituicoes[oc.instituicao_id] || ''
+                                    const isFinalizadaCard = String(oc.status_ocorrencia || '').toUpperCase() === 'FINALIZADA'
+                                    const qtaPendenteCard = Boolean(oc.encerrada_com_qta_pendente)
 
                                     return (
                                         <div
@@ -2257,6 +2420,11 @@ export default function PainelCentral({ perfil }) {
                                                         <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-600 uppercase">
                                                             {oc.status_ocorrencia}
                                                         </span>
+                                                        {isFinalizadaCard && qtaPendenteCard && (
+                                                            <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/50 uppercase">
+                                                                QTA PENDENTE
+                                                            </span>
+                                                        )}
                                                         {oc.protocolo_imv ? (
                                                             <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-qth-red text-white uppercase">
                                                                 IMV ATIVO
@@ -2316,12 +2484,18 @@ export default function PainelCentral({ perfil }) {
                                                     ) : (
                                                         vtrsOc.map((emp) => {
                                                             const totalCorEmp = somarCoresVtr(emp.vitimas_cores)
+                                                            const stEmpUpper = String(emp.status_empenho || '').trim().toUpperCase()
+                                                            const marcaQta = Boolean(emp.em_qta_orfao) || stEmpUpper === 'QTA' || stEmpUpper.includes('[QTA]')
+                                                            const statusBadge =
+                                                                marcaQta && !stEmpUpper.includes('[QTA]')
+                                                                    ? `${stEmpUpper} [QTA]`
+                                                                    : stEmpUpper
                                                             return (
                                                                 <span
                                                                     key={emp.id}
                                                                     className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-qth-blue/25 text-blue-200 border border-blue-500/40 uppercase"
                                                                 >
-                                                                    {emp.prefixo} ({emp.status_empenho}
+                                                                    {emp.prefixo} ({statusBadge}
                                                                     {totalCorEmp > 0 ? ` • ${totalCorEmp} VÍTIMA(S)` : ''})
                                                                 </span>
                                                             )
@@ -2347,6 +2521,15 @@ export default function PainelCentral({ perfil }) {
                     </>
                 )}
             </div>
+
+            {/* Balões empilháveis de recusa de acionamento para o Rádio Operador */}
+            <NotificacoesRecusaVtr
+                notificacoes={notificacoesRecusaAtivas}
+                salvandoSecao={salvandoSecao}
+                onFecharNotificacao={fecharNotificacaoRecusa}
+                onReempenharViatura={handleReempenharNotificacaoRecusa}
+                onSelecionarOutroRecurso={handleSelecionarOutroRecursoRecusa}
+            />
 
             {/* Prompt pós-empenho para cobrir ocorrência anterior que perdeu recurso */}
             {promptOcorrenciaOrfa && podeEditarRadio && (
@@ -2393,16 +2576,15 @@ export default function PainelCentral({ perfil }) {
                                             key={vtr.id}
                                             type="button"
                                             onClick={() => setViaturaSubstitutaOrfa(prefUpper)}
-                                            className={`w-full px-3 py-2 rounded-lg border text-left flex items-center justify-between gap-2 text-xs font-extrabold uppercase cursor-pointer transition-all ${
-                                                selecionada
-                                                    ? 'bg-qth-orange/25 border-qth-orange text-white ring-1 ring-qth-orange'
-                                                    : 'bg-qth-bg/80 border-slate-700 text-slate-200 hover:border-slate-500'
-                                            }`}
+                                            className={`w-full px-3 py-2 rounded-lg border text-left flex items-center justify-between gap-2 text-xs font-extrabold uppercase cursor-pointer transition-all ${selecionada
+                                                ? 'bg-qth-orange/25 border-qth-orange text-white ring-1 ring-qth-orange'
+                                                : 'bg-qth-bg/80 border-slate-700 text-slate-200 hover:border-slate-500'
+                                                }`}
                                         >
                                             <span>
                                                 {prefUpper}{' '}
                                                 <span className="text-[10px] font-bold text-slate-400">
-                                                    • {vtr.tipo || 'VTR'} • {vtr.base_cidade || vtr.cidade || ''}
+                                                    - {vtr.tipo || 'VTR'} • {vtr.base_cidade || vtr.cidade || ''}
                                                 </span>
                                             </span>
                                             <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-emerald-300 border border-emerald-500/40">
@@ -2465,6 +2647,8 @@ export default function PainelCentral({ perfil }) {
                 cidadesEditTarmOrig={cidadesEditTarmOrig}
                 cidadesEditTarmDest={cidadesEditTarmDest}
                 empenhosDaOcorrencia={empenhosDaOcorrencia}
+                todosEmpenhos={empenhos}
+                ocorrencias={ocorrencias}
                 evolucoesDaOcorrencia={evolucoesDaOcorrencia}
                 viaturas={viaturas}
                 remanejamentos={remanejamentos}

@@ -36,14 +36,49 @@ const STATUS_SEM_LIXEIRA_APOS_SAUDE = new Set([
     'ENCERRADA',
 ])
 
+const STATUS_ENCERRADOS_EMP = new Set([
+    'CONCLUIDA',
+    'FINALIZADA',
+    'ENCERRADA',
+    'CANCELADA',
+])
+
 const OPCOES_STATUS_VTR_SEM_QTA = (STATUS_EMPENHO_VTR || []).filter(
     (s) => String(s || '').trim().toUpperCase() !== 'QTA'
 )
 
+const JANELA_PING_ONLINE_MS = 90_000
+
+function isVtrComApp(vtr) {
+    if (!vtr) return true
+    if (vtr.possui_app === false) return false
+    const tipo = String(vtr.tipo || '').trim().toUpperCase()
+    if (tipo === 'EXTERNO' || tipo === 'APOIO EXTERNO') return false
+    return true
+}
+
+function isVtrOnlineApp(vtr) {
+    if (!isVtrComApp(vtr)) return false
+    if (!vtr?.app_logado) return false
+    if (!vtr?.ultimo_ping_em) return true
+    const ts = new Date(vtr.ultimo_ping_em).getTime()
+    if (Number.isNaN(ts)) return true
+    return Date.now() - ts <= JANELA_PING_ONLINE_MS
+}
+
+function isEmpenhoEmQta(emp) {
+    if (!emp) return false
+    const st = String(emp.status_empenho || '').trim().toUpperCase()
+    return Boolean(emp.em_qta_orfao) || st === 'QTA' || st.includes('[QTA]')
+}
+
 export default function AbaRadioOperador({
     ocorrenciaSelecionada,
     empenhosDaOcorrencia,
+    todosEmpenhos = [],
+    ocorrencias = [],
     viaturas,
+    mapaInstituicoes = {},
     editRadio,
     setEditRadio,
     viaturaParaEmpenhar,
@@ -69,6 +104,138 @@ export default function AbaRadioOperador({
     const enderecoOc = formatarEnderecoOcorrencia(ocorrenciaSelecionada)
     const urlRotaOc = construirUrlRota(ocorrenciaSelecionada)
 
+    const mapaOcorrenciasPorId = useMemo(() => {
+        const mapa = new Map()
+        for (const oc of ocorrencias || []) {
+            if (oc?.id) mapa.set(oc.id, oc)
+        }
+        if (ocorrenciaSelecionada?.id) {
+            mapa.set(ocorrenciaSelecionada.id, ocorrenciaSelecionada)
+        }
+        return mapa
+    }, [ocorrencias, ocorrenciaSelecionada])
+
+    const mapaVtrsPorId = useMemo(() => {
+        const mapaId = new Map()
+        const mapaPref = new Map()
+        for (const v of viaturas || []) {
+            if (v?.id) mapaId.set(v.id, v)
+            if (v?.prefixo) mapaPref.set(String(v.prefixo).trim().toUpperCase(), v)
+        }
+        return { mapaId, mapaPref }
+    }, [viaturas])
+
+    const vinculoAtivoPorViatura = useMemo(() => {
+        const fonte = Array.isArray(todosEmpenhos) && todosEmpenhos.length > 0
+            ? todosEmpenhos
+            : (empenhosDaOcorrencia || [])
+        const mapa = new Map()
+
+        for (const emp of fonte) {
+            const stUpper = String(emp?.status_empenho || '').trim().toUpperCase()
+            if (STATUS_ENCERRADOS_EMP.has(stUpper)) continue
+
+            const ocVinculada = mapaOcorrenciasPorId.get(emp.ocorrencia_id)
+            const numOc = String(ocVinculada?.numero_ocorrencia || '').trim().toUpperCase()
+            const emQta = isEmpenhoEmQta(emp)
+
+            const chaveVtr = emp.viatura_id || String(emp.prefixo || '').trim().toUpperCase()
+            if (!chaveVtr) continue
+
+            const anterior = mapa.get(chaveVtr)
+            if (!anterior || (!anterior.emQta && emQta)) {
+                mapa.set(chaveVtr, {
+                    empenho: emp,
+                    numeroOcorrencia: numOc ? `OC #${numOc}` : 'OC S/N',
+                    emQta,
+                })
+            }
+        }
+        return mapa
+    }, [todosEmpenhos, empenhosDaOcorrencia, mapaOcorrenciasPorId])
+
+    function obterEtiquetaOrigemRecurso(vtr) {
+        if (!vtr) return 'EXT'
+        if (!isVtrComApp(vtr)) return 'EXT'
+        const sigla = String(mapaInstituicoes[vtr.instituicao_id] || '').trim().toUpperCase()
+        return sigla || 'EXT'
+    }
+
+    function obterResumoEstadoRecurso(vtr, empVinculado = null) {
+        const vinculo =
+            vinculoAtivoPorViatura.get(vtr?.id) ||
+            vinculoAtivoPorViatura.get(String(vtr?.prefixo || empVinculado?.prefixo || '').trim().toUpperCase()) ||
+            null
+
+        const empAtivo = empVinculado || vinculo?.empenho || null
+        const draftEmp =
+            empAtivo && typeof obterDraftVtr === 'function'
+                ? obterDraftVtr(empAtivo)
+                : null
+
+        const stBruto = String(
+            draftEmp?.status_empenho || empAtivo?.status_empenho || vtr?.status || 'DISPONIVEL'
+        )
+            .trim()
+            .toUpperCase()
+
+        const comApp = isVtrComApp(vtr)
+        const onlineApp = isVtrOnlineApp(vtr)
+        const ocVinculada = empAtivo?.ocorrencia_id
+            ? mapaOcorrenciasPorId.get(empAtivo.ocorrencia_id)
+            : null
+        const numOcEmp = String(ocVinculada?.numero_ocorrencia || '').trim().toUpperCase()
+        const ocTag = numOcEmp ? `OC #${numOcEmp}` : (vinculo?.numeroOcorrencia || '')
+        const emQta = empAtivo ? isEmpenhoEmQta(empAtivo) : Boolean(vinculo?.emQta)
+        const statusBaseLimpo = stBruto.replace(/\s*\[QTA\]\s*/gi, '').trim()
+
+        const emAtendimento =
+            Boolean(empAtivo) &&
+            !STATUS_ENCERRADOS_EMP.has(statusBaseLimpo) &&
+            statusBaseLimpo !== 'QTA'
+
+        if (emAtendimento) {
+            const sufixoQta = emQta ? ' [QTA]' : ''
+            const statusUnico = `${statusBaseLimpo}${sufixoQta}`
+            return {
+                statusTexto: ocTag ? `${statusUnico} • ${ocTag}` : statusUnico,
+                statusCurto: statusUnico,
+                ocTag,
+                isOfflineApp: false,
+                isOnlineLivre: false,
+            }
+        }
+
+        if (!comApp) {
+            const label = 'DISPONÍVEL'
+            return {
+                statusTexto: ocTag ? `${label} • ${ocTag}` : label,
+                statusCurto: label,
+                ocTag,
+                isOfflineApp: false,
+                isOnlineLivre: true,
+            }
+        }
+
+        if (!onlineApp) {
+            return {
+                statusTexto: ocTag ? `OFFLINE • ${ocTag}` : 'OFFLINE',
+                statusCurto: 'OFFLINE',
+                ocTag,
+                isOfflineApp: true,
+                isOnlineLivre: false,
+            }
+        }
+
+        return {
+            statusTexto: ocTag ? `ONLINE / DISPONÍVEL • ${ocTag}` : 'ONLINE / DISPONÍVEL',
+            statusCurto: 'ONLINE / DISPONÍVEL',
+            ocTag,
+            isOfflineApp: false,
+            isOnlineLivre: true,
+        }
+    }
+
     const origemOc = [
         ocorrenciaSelecionada?.origem_instituicao,
         ocorrenciaSelecionada?.origem_rua
@@ -91,11 +258,17 @@ export default function AbaRadioOperador({
         .filter(Boolean)
         .join(' • ')
 
+    // Mantém empenhos em QTA vinculados até o condutor concluir o retorno/finalização
     const empenhosAtivos = useMemo(() => {
-        return (empenhosDaOcorrencia || []).filter(
-            (emp) => (emp.status_empenho || '').toUpperCase() !== 'QTA'
-        )
+        return (empenhosDaOcorrencia || []).filter((emp) => {
+            const stUpper = String(emp.status_empenho || '').trim().toUpperCase()
+            return !STATUS_ENCERRADOS_EMP.has(stUpper)
+        })
     }, [empenhosDaOcorrencia])
+
+    const podeFinalizarOcorrencia = useMemo(() => {
+        return !empenhosAtivos.some((emp) => !isEmpenhoEmQta(emp))
+    }, [empenhosAtivos])
 
     const solicitacoesPendentes = useMemo(() => {
         const todas = normalizarRecursosSolicitados(ocorrenciaSelecionada?.recursos_solicitados)
@@ -110,10 +283,21 @@ export default function AbaRadioOperador({
             .map((v) => {
                 const prefixoUpper = (v.prefixo || '').trim().toUpperCase()
                 const tipoUpper = (v.tipo || '').trim().toUpperCase()
-                const statusUpper = (v.status || 'DISPONIVEL').trim().toUpperCase()
+                const vinculo =
+                    vinculoAtivoPorViatura.get(v?.id) ||
+                    vinculoAtivoPorViatura.get(prefixoUpper) ||
+                    null
+                const empAtivo = vinculo?.empenho || null
+                const statusUpper = String(
+                    empAtivo?.status_empenho || v.status || 'DISPONIVEL'
+                )
+                    .trim()
+                    .toUpperCase()
                 const baseLotacao = (v.base_cidade || v.cidade || 'BASE NÃO INFORMADA').trim().toUpperCase()
                 const grupoDisp = obterGrupoDisponibilidadeVtr(statusUpper)
                 const mesmoTipo = Boolean(tipoSolicitado) && tipoUpper === tipoSolicitado
+                const origemTag = obterEtiquetaOrigemRecurso(v)
+                const estadoResumo = obterResumoEstadoRecurso(v, empAtivo)
 
                 let faixaPrioridade = 4
                 if (mesmoTipo && grupoDisp === 0) faixaPrioridade = 0
@@ -127,6 +311,8 @@ export default function AbaRadioOperador({
                     tipoUpper: tipoUpper || 'RECURSO',
                     statusUpper,
                     baseLotacao,
+                    origemTag,
+                    estadoResumo,
                     mesmoTipo,
                     faixaPrioridade,
                     meta: obterEstiloRecursoMiniPainel(statusUpper),
@@ -138,7 +324,7 @@ export default function AbaRadioOperador({
                 }
                 return a.prefixoUpper.localeCompare(b.prefixoUpper, 'pt-BR')
             })
-    }, [solicitacaoPreparando, viaturas])
+    }, [solicitacaoPreparando, viaturas, mapaInstituicoes, vinculoAtivoPorViatura, mapaOcorrenciasPorId, obterDraftVtr])
 
     function obterInfoDirecionamentoCard(emp) {
         const dir = emp?.direcionamento_solicitacao
@@ -258,7 +444,7 @@ export default function AbaRadioOperador({
 
         const infoDirecionamento = [
             `RECURSO SOLICITADO: ${reqItem.quantidade}x ${recursoPedidoUpper}`,
-            `VTR SELECIONADA: ${rec.prefixoUpper} (${rec.tipoUpper} • ${rec.baseLotacao})`,
+            `VTR SELECIONADA: ${rec.prefixoUpper} (${rec.origemTag} • ${rec.baseLotacao})`,
             isAlternativo ? `ENVIO PROVISÓRIO/ALTERNATIVO (PEDIDO INICIAL: ${recursoPedidoUpper})` : '',
             reqItem.paciente_nome
                 ? `PACIENTE: ${reqItem.paciente_info?.nome || reqItem.paciente_nome}`
@@ -529,6 +715,10 @@ export default function AbaRadioOperador({
                                                         ? 'OUTROS RECURSOS • OPERACIONAIS / EM ATENDIMENTO'
                                                         : 'OUTROS RECURSOS • INDISPONÍVEIS / BAIXADOS'
 
+                                    const pillClasse = rec.estadoResumo.isOfflineApp
+                                        ? 'bg-qth-red/25 text-red-300 border-red-500/60'
+                                        : rec.meta.pillClass
+
                                     return (
                                         <div key={rec.id} className="space-y-1">
                                             {mostrarSeparador && (
@@ -551,7 +741,7 @@ export default function AbaRadioOperador({
                                                 <div className="flex items-center gap-2 min-w-0">
                                                     <span className="truncate">{rec.prefixoUpper}</span>
                                                     <span className="text-[9px] px-1.5 py-0.5 rounded bg-black/35 text-white border border-white/15 shrink-0">
-                                                        {rec.tipoUpper}
+                                                        {rec.origemTag} • {rec.tipoUpper}
                                                     </span>
                                                     <span className="text-[10px] text-slate-200/90 truncate flex items-center gap-1">
                                                         <MapPin className="w-3 h-3 shrink-0 opacity-80" />
@@ -560,9 +750,9 @@ export default function AbaRadioOperador({
                                                 </div>
 
                                                 <span
-                                                    className={`text-[9px] px-1.5 py-0.5 rounded border shrink-0 ${rec.meta.pillClass}`}
+                                                    className={`text-[9px] px-1.5 py-0.5 rounded border shrink-0 ${pillClasse}`}
                                                 >
-                                                    {rec.statusUpper}
+                                                    {rec.estadoResumo.statusTexto}
                                                 </span>
                                             </button>
                                         </div>
@@ -616,13 +806,24 @@ export default function AbaRadioOperador({
                                     const coresEmp = normalizarCoresVtr(emp.vitimas_cores)
                                     const draftVtr = obterDraftVtr(emp)
                                     const infoDir = obterInfoDirecionamentoCard(emp)
+                                    const vtrObj =
+                                        mapaVtrsPorId.mapaId.get(emp.viatura_id) ||
+                                        mapaVtrsPorId.mapaPref.get(String(emp.prefixo || '').trim().toUpperCase()) ||
+                                        null
+                                    const origemTag = obterEtiquetaOrigemRecurso(vtrObj)
+                                    const emQta = isEmpenhoEmQta(emp)
                                     const statusAtualEmp = String(
                                         draftVtr.status_empenho || emp.status_empenho || ''
                                     )
                                         .trim()
                                         .toUpperCase()
+                                    const statusSelectLimpo = statusAtualEmp
+                                        .replace(/\s*\[QTA\]\s*/gi, '')
+                                        .trim()
                                     const podeExibirLixeira =
-                                        podeEditarRadio && !STATUS_SEM_LIXEIRA_APOS_SAUDE.has(statusAtualEmp)
+                                        podeEditarRadio &&
+                                        !emQta &&
+                                        !STATUS_SEM_LIXEIRA_APOS_SAUDE.has(statusSelectLimpo)
 
                                     return (
                                         <div
@@ -631,10 +832,20 @@ export default function AbaRadioOperador({
                                         >
                                             <div className="flex flex-wrap items-center justify-between gap-3">
                                                 <div>
-                                                    <p className="text-xs font-extrabold text-white uppercase">
-                                                        {emp.prefixo}
-                                                    </p>
-                                                    <p className="text-[10px] text-slate-400 uppercase">
+                                                    <div className="flex items-center gap-2 flex-wrap">
+                                                        <p className="text-xs font-extrabold text-white uppercase">
+                                                            {emp.prefixo}
+                                                        </p>
+                                                        <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 border border-slate-600 uppercase">
+                                                            {origemTag}
+                                                        </span>
+                                                        {emQta && (
+                                                            <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/50 uppercase">
+                                                                [QTA] • AGUARDANDO CONCLUSÃO
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <p className="text-[10px] text-slate-400 uppercase mt-0.5">
                                                         ACION: {draftVtr.h_acionamento || '--:--'} • SAÍDA:{' '}
                                                         {draftVtr.h_saida_base || '--:--'} • QTH:{' '}
                                                         {draftVtr.h_chegada_qth || '--:--'} • SAÚDE:{' '}
@@ -646,10 +857,13 @@ export default function AbaRadioOperador({
                                                     <div className="w-52">
                                                         <SelectPesquisavel
                                                             opcoes={OPCOES_STATUS_VTR_SEM_QTA}
-                                                            valor={draftVtr.status_empenho}
+                                                            valor={statusSelectLimpo}
                                                             disabled={!podeEditarRadio}
                                                             onChange={(novoSt) =>
-                                                                handleAtualizarStatusEmpenho(emp, novoSt)
+                                                                handleAtualizarStatusEmpenho(
+                                                                    emp,
+                                                                    emQta ? `${novoSt} [QTA]` : novoSt
+                                                                )
                                                             }
                                                         />
                                                     </div>
@@ -821,8 +1035,13 @@ export default function AbaRadioOperador({
 
                             <button
                                 type="button"
-                                disabled={salvandoSecao}
+                                disabled={salvandoSecao || !podeFinalizarOcorrencia}
                                 onClick={() => handleSalvarRadio('FINALIZADA')}
+                                title={
+                                    podeFinalizarOcorrencia
+                                        ? 'Finalizar ocorrência'
+                                        : 'Aguarde os recursos ativos entrarem em QTA ou serem encerrados'
+                                }
                                 className="bg-qth-blue hover:bg-blue-700 disabled:opacity-50 text-white font-bold px-3.5 py-2 rounded-lg text-xs flex items-center gap-1.5 cursor-pointer"
                             >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
@@ -861,6 +1080,16 @@ export default function AbaRadioOperador({
                         {recursosOrdenadosMiniPainel.map((rec) => {
                             const selecionado =
                                 viaturaParaEmpenhar.toUpperCase() === rec.prefixoUpper
+                            const origemTag = obterEtiquetaOrigemRecurso(rec)
+                            const vinculo =
+                                vinculoAtivoPorViatura.get(rec?.id) ||
+                                vinculoAtivoPorViatura.get(rec.prefixoUpper) ||
+                                null
+                            const estadoResumo = obterResumoEstadoRecurso(rec, vinculo?.empenho || null)
+                            const pillClasse = estadoResumo.isOfflineApp
+                                ? 'bg-qth-red/25 text-red-300 border-red-500/60'
+                                : rec.meta.pillClass
+
                             return (
                                 <button
                                     key={rec.id}
@@ -876,11 +1105,16 @@ export default function AbaRadioOperador({
                                             : 'hover:brightness-110'
                                         }`}
                                 >
-                                    <span className="truncate">{rec.prefixoUpper}</span>
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                        <span className="truncate">{rec.prefixoUpper}</span>
+                                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-black/35 text-slate-200 border border-white/10 shrink-0">
+                                            {origemTag}
+                                        </span>
+                                    </div>
                                     <span
-                                        className={`text-[9px] px-1.5 py-0.5 rounded border shrink-0 ${rec.meta.pillClass}`}
+                                        className={`text-[9px] px-1.5 py-0.5 rounded border shrink-0 ${pillClasse}`}
                                     >
-                                        {rec.statusUpper}
+                                        {estadoResumo.statusTexto}
                                     </span>
                                 </button>
                             )

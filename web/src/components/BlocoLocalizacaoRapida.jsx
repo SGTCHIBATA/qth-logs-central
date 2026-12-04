@@ -196,7 +196,7 @@ export default function BlocoLocalizacaoRapida({
                     <input
                         type="text"
                         disabled={desabilitado}
-                        placeholder="EX: -23.766120, -53.325040"
+                        placeholder="EX: -23.550520, -46.633308"
                         value={dados.coordenadas || ''}
                         onChange={(e) => {
                             const val = e.target.value
