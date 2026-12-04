@@ -4,6 +4,7 @@ import { registrarAuditoria, registrarAlteracoesEmLote } from '../lib/auditoria'
 import FiltroMultiSelecao from './FiltroMultiSelecao'
 import FormNovaOcorrencia from './FormNovaOcorrencia'
 import ModalOcorrencia from './ModalOcorrencia'
+import NotificacoesRecusaVtr from './NotificacoesRecusaVtr'
 import cidadesData from '../data/cidades.json'
 import {
     PRIORIDADES,
@@ -117,6 +118,9 @@ export default function PainelCentral({ perfil }) {
     const [plantoesAtivos, setPlantoesAtivos] = useState([])
     const [instituicoes, setInstituicoes] = useState([])
     const [carregando, setCarregando] = useState(true)
+
+    const [notificacoesRecusaFechadas, setNotificacoesRecusaFechadas] = useState([])
+    const [notificacoesRecusaReempenhadas, setNotificacoesRecusaReempenhadas] = useState([])
 
     const [promptOcorrenciaOrfa, setPromptOcorrenciaOrfa] = useState(null)
     const [viaturaSubstitutaOrfa, setViaturaSubstitutaOrfa] = useState('')
@@ -394,6 +398,122 @@ export default function PainelCentral({ perfil }) {
         if (dataPl) setPlantoesAtivos(dataPl)
         if (dataInst) setInstituicoes(dataInst)
         setCarregando(false)
+    }
+
+    const notificacoesRecusaAtivas = useMemo(() => {
+        if (!podeEditarRadio || !Array.isArray(empenhos) || empenhos.length === 0) {
+            return []
+        }
+
+        const ocPorId = new Map((ocorrencias || []).map((o) => [o.id, o]))
+        const nomeUsuarioAtual = String(perfil?.nome_completo || '').trim().toUpperCase()
+        const idUsuarioAtual = String(perfil?.id || '').trim()
+
+        return empenhos
+            .filter((emp) => {
+                if (!emp?.id) return false
+                if (notificacoesRecusaFechadas.includes(emp.id)) return false
+                if (notificacoesRecusaReempenhadas.includes(emp.id)) return false
+
+                const st = String(emp.status_empenho || '').trim().toUpperCase()
+                const dir = emp.direcionamento_solicitacao || {}
+                if (st !== 'CANCELADA' || !dir?.recusado_condutor) return false
+
+                const empPorId = String(emp.empenhado_por || '').trim()
+                const empPorNome = String(emp.empenhado_por_nome || '').trim().toUpperCase()
+
+                if (empPorId && idUsuarioAtual) {
+                    return empPorId === idUsuarioAtual
+                }
+                if (empPorNome && nomeUsuarioAtual) {
+                    return empPorNome === nomeUsuarioAtual
+                }
+                return true
+            })
+            .map((emp) => {
+                const oc = ocPorId.get(emp.ocorrencia_id) || null
+                return {
+                    id: emp.id,
+                    empenho: emp,
+                    ocorrencia: oc,
+                    prefixo: emp.prefixo || '',
+                    numeroOcorrencia: oc?.numero_ocorrencia || '',
+                    motivo: oc?.motivo || '',
+                }
+            })
+    }, [
+        podeEditarRadio,
+        empenhos,
+        ocorrencias,
+        perfil?.id,
+        perfil?.nome_completo,
+        notificacoesRecusaFechadas,
+        notificacoesRecusaReempenhadas,
+    ])
+
+    function fecharNotificacaoRecusa(notifId) {
+        if (!notifId) return
+        setNotificacoesRecusaFechadas((prev) => (prev.includes(notifId) ? prev : [...prev, notifId]))
+    }
+
+    async function handleReempenharNotificacaoRecusa(notif, textoMensagem = '') {
+        if (!podeEditarRadio || !notif?.empenho) return
+        const emp = notif.empenho
+        const prefixoAlvo = String(emp.prefixo || notif.prefixo || '').trim().toUpperCase()
+        if (!prefixoAlvo) return
+
+        const ocAlvo =
+            notif.ocorrencia ||
+            ocorrencias.find((o) => o.id === emp.ocorrencia_id) || {
+                id: emp.ocorrencia_id,
+                numero_ocorrencia: notif.numeroOcorrencia || '',
+                instituicao_id: emp.instituicao_id || instituicaoId || null,
+                status_ocorrencia: 'PENDENTE',
+                recursos_solicitados: [],
+            }
+
+        const empsDaOcAlvo = empenhos.filter((e) => e.ocorrencia_id === ocAlvo.id)
+
+        await executarEmpenharViatura({
+            perfil,
+            podeEditarRadio,
+            ocorrenciaSelecionada: ocAlvo,
+            empenhosDaOcorrencia: empsDaOcAlvo,
+            todosEmpenhos: empenhos,
+            ocorrencias,
+            viaturas,
+            viaturaParaEmpenhar: prefixoAlvo,
+            setViaturaParaEmpenhar: () => { },
+            setEditRadio: () => { },
+            setEditRegulador: () => { },
+            setOcorrencias,
+            setSalvandoSecao,
+            setMensagemModal,
+            horaAtualHhMm,
+            normalizarRecursosSolicitados,
+            carregarTudo,
+            prefixoOverride: prefixoAlvo,
+            motivoReempenho: textoMensagem,
+        })
+
+        setNotificacoesRecusaReempenhadas((prev) =>
+            prev.includes(notif.id) ? prev : [...prev, notif.id]
+        )
+    }
+
+    function handleSelecionarOutroRecursoRecusa(notif) {
+        if (!notif) return
+        fecharNotificacaoRecusa(notif.id)
+
+        const ocAlvo =
+            notif.ocorrencia || ocorrencias.find((o) => o.id === notif.empenho?.ocorrencia_id)
+
+        if (ocAlvo) {
+            abrirOcorrencia(ocAlvo, 'RADIO_OPERADOR')
+        } else if (notif.empenho?.ocorrencia_id) {
+            setOcorrenciaSelecionadaId(notif.empenho.ocorrencia_id)
+            setAbaInterna('RADIO_OPERADOR')
+        }
     }
 
     async function handleAlterarPrioridadeImediata(novaPrioridade) {
@@ -1823,7 +1943,7 @@ export default function PainelCentral({ perfil }) {
         setSalvandoSecao(false)
     }
 
-    async function handleEmpenharViatura(prefixoOverride = null, solicitacaoContexto = null) {
+    async function handleEmpenharViatura(prefixoOverride = null, solicitacaoContexto = null, motivoReempenho = '') {
         return executarEmpenharViatura({
             perfil,
             podeEditarRadio,
@@ -1844,6 +1964,7 @@ export default function PainelCentral({ perfil }) {
             carregarTudo,
             prefixoOverride,
             solicitacaoContexto,
+            motivoReempenho,
             onEmpenhoConcluido: ({ ocorrenciaAnterior }) => {
                 const empenhoAnteriorObj = ocorrenciaAnterior?.empenhoAnteriorId
                     ? empenhos.find((e) => e.id === ocorrenciaAnterior.empenhoAnteriorId)
@@ -2401,6 +2522,15 @@ export default function PainelCentral({ perfil }) {
                 )}
             </div>
 
+            {/* Balões empilháveis de recusa de acionamento para o Rádio Operador */}
+            <NotificacoesRecusaVtr
+                notificacoes={notificacoesRecusaAtivas}
+                salvandoSecao={salvandoSecao}
+                onFecharNotificacao={fecharNotificacaoRecusa}
+                onReempenharViatura={handleReempenharNotificacaoRecusa}
+                onSelecionarOutroRecurso={handleSelecionarOutroRecursoRecusa}
+            />
+
             {/* Prompt pós-empenho para cobrir ocorrência anterior que perdeu recurso */}
             {promptOcorrenciaOrfa && podeEditarRadio && (
                 <div className="fixed inset-0 z-[70] bg-black/80 flex items-center justify-center p-3">
@@ -2447,8 +2577,8 @@ export default function PainelCentral({ perfil }) {
                                             type="button"
                                             onClick={() => setViaturaSubstitutaOrfa(prefUpper)}
                                             className={`w-full px-3 py-2 rounded-lg border text-left flex items-center justify-between gap-2 text-xs font-extrabold uppercase cursor-pointer transition-all ${selecionada
-                                                    ? 'bg-qth-orange/25 border-qth-orange text-white ring-1 ring-qth-orange'
-                                                    : 'bg-qth-bg/80 border-slate-700 text-slate-200 hover:border-slate-500'
+                                                ? 'bg-qth-orange/25 border-qth-orange text-white ring-1 ring-qth-orange'
+                                                : 'bg-qth-bg/80 border-slate-700 text-slate-200 hover:border-slate-500'
                                                 }`}
                                         >
                                             <span>

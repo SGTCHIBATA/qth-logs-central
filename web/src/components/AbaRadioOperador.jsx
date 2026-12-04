@@ -162,37 +162,62 @@ export default function AbaRadioOperador({
     }
 
     function obterResumoEstadoRecurso(vtr, empVinculado = null) {
-        const stBruto = String(empVinculado?.status_empenho || vtr?.status || 'DISPONIVEL')
-            .trim()
-            .toUpperCase()
-        const comApp = isVtrComApp(vtr)
-        const onlineApp = isVtrOnlineApp(vtr)
         const vinculo =
             vinculoAtivoPorViatura.get(vtr?.id) ||
             vinculoAtivoPorViatura.get(String(vtr?.prefixo || empVinculado?.prefixo || '').trim().toUpperCase()) ||
             null
 
-        const ocTag = vinculo?.numeroOcorrencia || ''
-        const emQta = empVinculado ? isEmpenhoEmQta(empVinculado) : Boolean(vinculo?.emQta)
+        const empAtivo = empVinculado || vinculo?.empenho || null
+        const draftEmp =
+            empAtivo && typeof obterDraftVtr === 'function'
+                ? obterDraftVtr(empAtivo)
+                : null
+
+        const stBruto = String(
+            draftEmp?.status_empenho || empAtivo?.status_empenho || vtr?.status || 'DISPONIVEL'
+        )
+            .trim()
+            .toUpperCase()
+
+        const comApp = isVtrComApp(vtr)
+        const onlineApp = isVtrOnlineApp(vtr)
+        const ocVinculada = empAtivo?.ocorrencia_id
+            ? mapaOcorrenciasPorId.get(empAtivo.ocorrencia_id)
+            : null
+        const numOcEmp = String(ocVinculada?.numero_ocorrencia || '').trim().toUpperCase()
+        const ocTag = numOcEmp ? `OC #${numOcEmp}` : (vinculo?.numeroOcorrencia || '')
+        const emQta = empAtivo ? isEmpenhoEmQta(empAtivo) : Boolean(vinculo?.emQta)
         const statusBaseLimpo = stBruto.replace(/\s*\[QTA\]\s*/gi, '').trim()
 
         const emAtendimento =
-            Boolean(empVinculado) &&
+            Boolean(empAtivo) &&
             !STATUS_ENCERRADOS_EMP.has(statusBaseLimpo) &&
             statusBaseLimpo !== 'QTA'
 
+        if (emAtendimento) {
+            const sufixoQta = emQta ? ' [QTA]' : ''
+            const statusUnico = `${statusBaseLimpo}${sufixoQta}`
+            return {
+                statusTexto: ocTag ? `${statusUnico} • ${ocTag}` : statusUnico,
+                statusCurto: statusUnico,
+                ocTag,
+                isOfflineApp: false,
+                isOnlineLivre: false,
+            }
+        }
+
         if (!comApp) {
-            const label = emAtendimento ? 'EMPENHADA' : 'DISPONÍVEL'
+            const label = 'DISPONÍVEL'
             return {
                 statusTexto: ocTag ? `${label} • ${ocTag}` : label,
                 statusCurto: label,
                 ocTag,
                 isOfflineApp: false,
-                isOnlineLivre: !emAtendimento,
+                isOnlineLivre: true,
             }
         }
 
-        if (!emAtendimento && !onlineApp) {
+        if (!onlineApp) {
             return {
                 statusTexto: ocTag ? `OFFLINE • ${ocTag}` : 'OFFLINE',
                 statusCurto: 'OFFLINE',
@@ -202,24 +227,12 @@ export default function AbaRadioOperador({
             }
         }
 
-        if (!emAtendimento && onlineApp) {
-            return {
-                statusTexto: ocTag ? `ONLINE / DISPONÍVEL • ${ocTag}` : 'ONLINE / DISPONÍVEL',
-                statusCurto: 'ONLINE / DISPONÍVEL',
-                ocTag,
-                isOfflineApp: false,
-                isOnlineLivre: true,
-            }
-        }
-
-        const sufixoQta = emQta ? ' [QTA]' : ''
-        const statusUnico = `${statusBaseLimpo}${sufixoQta}`
         return {
-            statusTexto: ocTag ? `${statusUnico} • ${ocTag}` : statusUnico,
-            statusCurto: statusUnico,
+            statusTexto: ocTag ? `ONLINE / DISPONÍVEL • ${ocTag}` : 'ONLINE / DISPONÍVEL',
+            statusCurto: 'ONLINE / DISPONÍVEL',
             ocTag,
             isOfflineApp: false,
-            isOnlineLivre: false,
+            isOnlineLivre: true,
         }
     }
 
@@ -270,12 +283,21 @@ export default function AbaRadioOperador({
             .map((v) => {
                 const prefixoUpper = (v.prefixo || '').trim().toUpperCase()
                 const tipoUpper = (v.tipo || '').trim().toUpperCase()
-                const statusUpper = (v.status || 'DISPONIVEL').trim().toUpperCase()
+                const vinculo =
+                    vinculoAtivoPorViatura.get(v?.id) ||
+                    vinculoAtivoPorViatura.get(prefixoUpper) ||
+                    null
+                const empAtivo = vinculo?.empenho || null
+                const statusUpper = String(
+                    empAtivo?.status_empenho || v.status || 'DISPONIVEL'
+                )
+                    .trim()
+                    .toUpperCase()
                 const baseLotacao = (v.base_cidade || v.cidade || 'BASE NÃO INFORMADA').trim().toUpperCase()
                 const grupoDisp = obterGrupoDisponibilidadeVtr(statusUpper)
                 const mesmoTipo = Boolean(tipoSolicitado) && tipoUpper === tipoSolicitado
                 const origemTag = obterEtiquetaOrigemRecurso(v)
-                const estadoResumo = obterResumoEstadoRecurso(v, null)
+                const estadoResumo = obterResumoEstadoRecurso(v, empAtivo)
 
                 let faixaPrioridade = 4
                 if (mesmoTipo && grupoDisp === 0) faixaPrioridade = 0
@@ -302,7 +324,7 @@ export default function AbaRadioOperador({
                 }
                 return a.prefixoUpper.localeCompare(b.prefixoUpper, 'pt-BR')
             })
-    }, [solicitacaoPreparando, viaturas, mapaInstituicoes, vinculoAtivoPorViatura])
+    }, [solicitacaoPreparando, viaturas, mapaInstituicoes, vinculoAtivoPorViatura, mapaOcorrenciasPorId, obterDraftVtr])
 
     function obterInfoDirecionamentoCard(emp) {
         const dir = emp?.direcionamento_solicitacao
@@ -1059,7 +1081,11 @@ export default function AbaRadioOperador({
                             const selecionado =
                                 viaturaParaEmpenhar.toUpperCase() === rec.prefixoUpper
                             const origemTag = obterEtiquetaOrigemRecurso(rec)
-                            const estadoResumo = obterResumoEstadoRecurso(rec, null)
+                            const vinculo =
+                                vinculoAtivoPorViatura.get(rec?.id) ||
+                                vinculoAtivoPorViatura.get(rec.prefixoUpper) ||
+                                null
+                            const estadoResumo = obterResumoEstadoRecurso(rec, vinculo?.empenho || null)
                             const pillClasse = estadoResumo.isOfflineApp
                                 ? 'bg-qth-red/25 text-red-300 border-red-500/60'
                                 : rec.meta.pillClass

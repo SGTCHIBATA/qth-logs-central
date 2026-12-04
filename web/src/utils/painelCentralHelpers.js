@@ -253,7 +253,7 @@ export function inferirStatusPorHorario(chaveHorario, valorHorario, statusAtual 
     h_saida_qth: 'QTI UNIDADE SAUDE',
     h_chegada_saude: 'NA UNIDADE SAUDE',
     h_saida_saude: 'EM ANDAMENTO',
-    h_encerramento: 'QTI BASE QAP',
+    h_encerramento: 'CONCLUIDA',
   }
   return mapa[chaveHorario] || statusAtual || 'ACIONADA'
 }

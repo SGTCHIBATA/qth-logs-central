@@ -13,6 +13,8 @@ import {
 const STATUS_EMPENHO_LIBERADOS_FINALIZACAO = new Set([
     'FINALIZADA',
     'ENCERRADA',
+    'CONCLUIDA',
+    'QTA',
 ])
 
 const STATUS_FROTA_BAIXADA = new Set([
@@ -40,7 +42,12 @@ const STATUS_BLOQUEADOS_QTA_LIXEIRA = new Set([
     'ENCERRADA',
 ])
 
-function construirDirecionamentoVtr(solicitacaoContexto, ocorrenciaSelecionada, normalizarRecursosSolicitados) {
+function construirDirecionamentoVtr(
+    solicitacaoContexto,
+    ocorrenciaSelecionada,
+    normalizarRecursosSolicitados,
+    motivoReempenho = ''
+) {
     const reqFonte =
         solicitacaoContexto ||
         (Array.isArray(normalizarRecursosSolicitados?.(ocorrenciaSelecionada?.recursos_solicitados)) &&
@@ -48,25 +55,39 @@ function construirDirecionamentoVtr(solicitacaoContexto, ocorrenciaSelecionada, 
             ? normalizarRecursosSolicitados(ocorrenciaSelecionada.recursos_solicitados)[0]
             : null)
 
-    if (!reqFonte) {
-        return {
+    const textoReempenhoLimpo = String(motivoReempenho || '').trim().toUpperCase()
+    const ehReempenho = Boolean(textoReempenhoLimpo)
+
+    const baseDirecionamento = !reqFonte
+        ? {
             recurso_solicitado: (ocorrenciaSelecionada?.recurso_indicado || '').trim().toUpperCase(),
             paciente_id: '',
             paciente_nome: '',
             sem_paciente_especifico: true,
             observacao: '',
         }
+        : (() => {
+            const nomePac = (reqFonte.paciente_info?.nome || reqFonte.paciente_nome || '').trim().toUpperCase()
+            const temPacienteEspecifico = Boolean(nomePac || reqFonte.paciente_id)
+
+            return {
+                recurso_solicitado: (reqFonte.recurso || '').trim().toUpperCase(),
+                paciente_id: reqFonte.paciente_id || '',
+                paciente_nome: temPacienteEspecifico ? (nomePac || 'PACIENTE NÃO IDENTIFICADO') : '',
+                sem_paciente_especifico: !temPacienteEspecifico,
+                observacao: (reqFonte.observacao || '').trim().toUpperCase(),
+            }
+        })()
+
+    if (!ehReempenho) {
+        return baseDirecionamento
     }
 
-    const nomePac = (reqFonte.paciente_info?.nome || reqFonte.paciente_nome || '').trim().toUpperCase()
-    const temPacienteEspecifico = Boolean(nomePac || reqFonte.paciente_id)
-
     return {
-        recurso_solicitado: (reqFonte.recurso || '').trim().toUpperCase(),
-        paciente_id: reqFonte.paciente_id || '',
-        paciente_nome: temPacienteEspecifico ? (nomePac || 'PACIENTE NÃO IDENTIFICADO') : '',
-        sem_paciente_especifico: !temPacienteEspecifico,
-        observacao: (reqFonte.observacao || '').trim().toUpperCase(),
+        ...baseDirecionamento,
+        reempenho: true,
+        motivo_reempenho: textoReempenhoLimpo,
+        reempenho_em: new Date().toISOString(),
     }
 }
 
@@ -90,6 +111,7 @@ export async function executarEmpenharViatura({
     carregarTudo,
     prefixoOverride = null,
     solicitacaoContexto = null,
+    motivoReempenho = '',
     onEmpenhoConcluido = null,
 }) {
     const prefixoAlvo = (prefixoOverride || viaturaParaEmpenhar || '').trim().toUpperCase()
@@ -115,7 +137,9 @@ export async function executarEmpenharViatura({
         (e) =>
             (e.viatura_id === vtrObj.id ||
                 (e.prefixo || '').trim().toUpperCase() === vtrObj.prefixo.toUpperCase()) &&
-            (e.status_empenho || '').trim().toUpperCase() !== 'QTA'
+            !['QTA', 'FINALIZADA', 'CONCLUIDA', 'CANCELADA', 'ENCERRADA'].includes(
+                (e.status_empenho || '').trim().toUpperCase()
+            )
     )
     if (jaVinculadaAtiva) {
         setMensagemModal(`A viatura ${vtrObj.prefixo} já está empenhada nesta ocorrência.`)
@@ -148,17 +172,19 @@ export async function executarEmpenharViatura({
             (e) =>
                 (e.viatura_id === vtrObj.id ||
                     (e.prefixo || '').trim().toUpperCase() === vtrObj.prefixo.toUpperCase()) &&
-                (e.status_empenho || '').trim().toUpperCase() === 'QTA'
+                ['QTA', 'CANCELADA'].includes((e.status_empenho || '').trim().toUpperCase())
         )
 
     setSalvandoSecao(true)
     setMensagemModal('')
     const horaAcion = horaAtualHhMm()
+    const textoReempenhoLimpo = String(motivoReempenho || '').trim().toUpperCase()
 
     const direcionamentoObj = construirDirecionamentoVtr(
         solicitacaoContexto,
         ocorrenciaSelecionada,
-        normalizarRecursosSolicitados
+        normalizarRecursosSolicitados,
+        textoReempenhoLimpo
     )
 
     try {
@@ -356,8 +382,10 @@ export async function executarEmpenharViatura({
             tabela: 'ocorrencia_viaturas',
             registroId: empCriado?.id || ocorrenciaSelecionada.id,
             acao: 'CRIACAO',
-            campo: 'EMPENHO_VTR',
-            valorNovo: `VTR ${vtrObj.prefixo.toUpperCase()} empenhada na ocorrência ${ocorrenciaSelecionada.numero_ocorrencia}`,
+            campo: textoReempenhoLimpo ? 'REEMPENHO_VTR' : 'EMPENHO_VTR',
+            valorNovo: textoReempenhoLimpo
+                ? `VTR ${vtrObj.prefixo.toUpperCase()} reempenhada na ocorrência ${ocorrenciaSelecionada.numero_ocorrencia} • MOTIVO: ${textoReempenhoLimpo}`
+                : `VTR ${vtrObj.prefixo.toUpperCase()} empenhada na ocorrência ${ocorrenciaSelecionada.numero_ocorrencia}`,
         })
 
         if (solicitacaoContexto) {
@@ -369,6 +397,9 @@ export async function executarEmpenharViatura({
                     : `PACIENTE: ${direcionamentoObj.paciente_nome}`,
                 direcionamentoObj.observacao
                     ? `OBS: ${direcionamentoObj.observacao}`
+                    : '',
+                textoReempenhoLimpo
+                    ? `REEMPENHO: ${textoReempenhoLimpo}`
                     : '',
             ]
                 .filter(Boolean)
@@ -382,12 +413,15 @@ export async function executarEmpenharViatura({
                 campo: `DIRECIONAMENTO_REGULADOR_${vtrObj.prefixo.toUpperCase()}`,
                 valorNovo: detalheSolic,
             })
-        } else if (reqsAtuais.length > 0) {
-            const resumoReqs = reqsAtuais
-                .map(
+        } else if (reqsAtuais.length > 0 || textoReempenhoLimpo) {
+            const resumoReqs = [
+                ...reqsAtuais.map(
                     (r) =>
                         `${r.quantidade}x ${r.recurso}${r.paciente_nome ? ` [PAC: ${r.paciente_nome}]` : ' [SEM PACIENTE ESPECÍFICO]'}${r.observacao ? ` (${r.observacao})` : ''}`
-                )
+                ),
+                textoReempenhoLimpo ? `REEMPENHO: ${textoReempenhoLimpo}` : '',
+            ]
+                .filter(Boolean)
                 .join(' | ')
             await registrarAuditoria({
                 perfil,
@@ -400,7 +434,11 @@ export async function executarEmpenharViatura({
         }
 
         setViaturaParaEmpenhar('')
-        setMensagemModal(`Viatura ${vtrObj.prefixo.toUpperCase()} empenhada.`)
+        setMensagemModal(
+            textoReempenhoLimpo
+                ? `Viatura ${vtrObj.prefixo.toUpperCase()} reempenhada com mensagem.`
+                : `Viatura ${vtrObj.prefixo.toUpperCase()} empenhada.`
+        )
         await carregarTudo({ silencioso: true })
 
         const infoAnterior = empenhoAnteriorOutraOc
@@ -916,11 +954,16 @@ export async function executarSalvarRadio({
         if (statusFinal === 'FINALIZADA' || statusFinal === 'CANCELADA') {
             const horaEnc = horaAtualHhMm()
             for (const emp of empenhosDaOcorrencia) {
-                if (emp.status_empenho !== 'QTI BASE QAP' && emp.status_empenho !== 'QTA') {
+                if (
+                    emp.status_empenho !== 'QTI BASE QAP' &&
+                    emp.status_empenho !== 'QTA' &&
+                    emp.status_empenho !== 'CONCLUIDA' &&
+                    emp.status_empenho !== 'FINALIZADA'
+                ) {
                     await supabase
                         .from('ocorrencia_viaturas')
                         .update({
-                            status_empenho: statusFinal === 'CANCELADA' ? 'QTA' : 'QTI BASE QAP',
+                            status_empenho: statusFinal === 'CANCELADA' ? 'QTA' : 'CONCLUIDA',
                             h_encerramento: emp.h_encerramento || horaEnc,
                             atualizado_em: new Date().toISOString(),
                         })
