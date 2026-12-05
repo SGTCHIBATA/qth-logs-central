@@ -268,6 +268,18 @@ export default function AbaRadioOperador({
         })
     }, [empenhosDaOcorrencia])
 
+    // Exibe todos os empenhos vinculados (ativos primeiro e encerrados em seguida em modo leitura)
+    const empenhosVisiveisCards = useMemo(() => {
+        const lista = [...(empenhosDaOcorrencia || [])]
+        return lista.sort((a, b) => {
+            const stA = String(a?.status_empenho || '').trim().toUpperCase().replace(/\s*\[QTA\]\s*/gi, '').trim()
+            const stB = String(b?.status_empenho || '').trim().toUpperCase().replace(/\s*\[QTA\]\s*/gi, '').trim()
+            const encA = STATUS_ENCERRADOS_EMP.has(stA) ? 1 : 0
+            const encB = STATUS_ENCERRADOS_EMP.has(stB) ? 1 : 0
+            return encA - encB
+        })
+    }, [empenhosDaOcorrencia])
+
     const podeFinalizarOcorrencia = useMemo(() => {
         return podeEditar && !empenhosAtivos.some((emp) => !isEmpenhoEmQta(emp))
     }, [podeEditar, empenhosAtivos])
@@ -774,7 +786,7 @@ export default function AbaRadioOperador({
                         <div className="flex flex-wrap items-center justify-between gap-2">
                             <h4 className="text-xs font-extrabold text-qth-orange uppercase flex items-center gap-1.5">
                                 <Truck className="w-4 h-4" />
-                                Empenho Multi-VTR ({empenhosAtivos.length} vinculada(s))
+                                Empenho Multi-VTR ({empenhosVisiveisCards.length} vinculada(s) • {empenhosAtivos.length} ativa(s))
                             </h4>
 
                             {podeEditar && (
@@ -800,13 +812,13 @@ export default function AbaRadioOperador({
                             )}
                         </div>
 
-                        {empenhosAtivos.length === 0 ? (
+                        {empenhosVisiveisCards.length === 0 ? (
                             <p className="text-xs text-slate-400">
                                 Nenhuma viatura empenhada nesta ocorrência.
                             </p>
                         ) : (
                             <div className="space-y-3">
-                                {empenhosAtivos.map((emp) => {
+                                {empenhosVisiveisCards.map((emp) => {
                                     const coresEmp = normalizarCoresVtr(emp.vitimas_cores)
                                     const draftVtr = obterDraftVtr(emp)
                                     const infoDir = obterInfoDirecionamentoCard(emp)
@@ -824,15 +836,23 @@ export default function AbaRadioOperador({
                                     const statusSelectLimpo = statusAtualEmp
                                         .replace(/\s*\[QTA\]\s*/gi, '')
                                         .trim()
+                                    const isEmpEncerrado = STATUS_ENCERRADOS_EMP.has(statusSelectLimpo)
+                                    const podeEditarEsteCard = podeEditar && !isEmpEncerrado
                                     const podeExibirLixeira =
-                                        podeEditar &&
+                                        podeEditarEsteCard &&
                                         !emQta &&
                                         !STATUS_SEM_LIXEIRA_APOS_SAUDE.has(statusSelectLimpo)
+
+                                    const kmInicialValor = draftVtr.km_saida ?? emp.km_saida ?? ''
+                                    const kmFinalValor = draftVtr.km_chegada ?? emp.km_chegada ?? ''
 
                                     return (
                                         <div
                                             key={emp.id}
-                                            className="bg-qth-card border border-slate-700 rounded-xl p-3 space-y-3"
+                                            className={`bg-qth-card border rounded-xl p-3 space-y-3 ${isEmpEncerrado
+                                                    ? 'border-slate-700/75 opacity-95'
+                                                    : 'border-slate-700'
+                                                }`}
                                         >
                                             <div className="flex flex-wrap items-center justify-between gap-3">
                                                 <div>
@@ -843,9 +863,14 @@ export default function AbaRadioOperador({
                                                         <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 border border-slate-600 uppercase">
                                                             {origemTag}
                                                         </span>
-                                                        {emQta && (
+                                                        {emQta && !isEmpEncerrado && (
                                                             <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/50 uppercase">
                                                                 [QTA] • AGUARDANDO CONCLUSÃO
+                                                            </span>
+                                                        )}
+                                                        {isEmpEncerrado && (
+                                                            <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 uppercase">
+                                                                SOMENTE LEITURA
                                                             </span>
                                                         )}
                                                     </div>
@@ -853,7 +878,8 @@ export default function AbaRadioOperador({
                                                         ACION: {draftVtr.h_acionamento || '--:--'} • SAÍDA:{' '}
                                                         {draftVtr.h_saida_base || '--:--'} • QTH:{' '}
                                                         {draftVtr.h_chegada_qth || '--:--'} • SAÚDE:{' '}
-                                                        {draftVtr.h_chegada_saude || '--:--'}
+                                                        {draftVtr.h_chegada_saude || '--:--'} • KM:{' '}
+                                                        {kmInicialValor || '--'} → {kmFinalValor || '--'}
                                                     </p>
                                                 </div>
 
@@ -862,9 +888,9 @@ export default function AbaRadioOperador({
                                                         <SelectPesquisavel
                                                             opcoes={OPCOES_STATUS_VTR_SEM_QTA}
                                                             valor={statusSelectLimpo}
-                                                            disabled={!podeEditar}
+                                                            disabled={!podeEditarEsteCard}
                                                             onChange={(novoSt) =>
-                                                                podeEditar &&
+                                                                podeEditarEsteCard &&
                                                                 handleAtualizarStatusEmpenho(
                                                                     emp,
                                                                     emQta ? `${novoSt} [QTA]` : novoSt
@@ -906,17 +932,19 @@ export default function AbaRadioOperador({
                                             <div className="bg-qth-bg/75 border border-slate-700/70 rounded-lg p-2.5 space-y-2">
                                                 <p className="text-[10px] font-bold text-qth-orange uppercase flex items-center gap-1">
                                                     <Clock className="w-3 h-3" />
-                                                    Registro de Horários Individual ({emp.prefixo})
+                                                    Registro de Horários e KM Individual ({emp.prefixo})
                                                 </p>
                                                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                                                     {[
-                                                        { key: 'h_acionamento', label: 'Acionamento' },
-                                                        { key: 'h_saida_base', label: 'Saída Base' },
-                                                        { key: 'h_chegada_qth', label: 'Chegada QTH' },
-                                                        { key: 'h_saida_qth', label: 'Saída QTH' },
-                                                        { key: 'h_chegada_saude', label: 'Cheg. Saúde' },
-                                                        { key: 'h_saida_saude', label: 'Saída Saúde' },
-                                                        { key: 'h_encerramento', label: 'Encerramento' },
+                                                        { key: 'h_acionamento', label: 'Acionamento', valor: draftVtr.h_acionamento || '' },
+                                                        { key: 'h_saida_base', label: 'Saída Base', valor: draftVtr.h_saida_base || '' },
+                                                        { key: 'h_chegada_qth', label: 'Chegada QTH', valor: draftVtr.h_chegada_qth || '' },
+                                                        { key: 'h_saida_qth', label: 'Saída QTH', valor: draftVtr.h_saida_qth || '' },
+                                                        { key: 'h_chegada_saude', label: 'Cheg. Saúde', valor: draftVtr.h_chegada_saude || '' },
+                                                        { key: 'h_saida_saude', label: 'Saída Saúde', valor: draftVtr.h_saida_saude || '' },
+                                                        { key: 'h_encerramento', label: 'Encerramento', valor: draftVtr.h_encerramento || '' },
+                                                        { key: 'km_saida', label: 'KM Inicial', valor: kmInicialValor },
+                                                        { key: 'km_chegada', label: 'KM Final', valor: kmFinalValor },
                                                     ].map((h) => (
                                                         <div key={h.key}>
                                                             <span className="block text-[9px] font-bold text-slate-300 mb-1 uppercase">
@@ -926,7 +954,7 @@ export default function AbaRadioOperador({
                                                                 aria-readonly="true"
                                                                 className="w-full min-h-[30px] bg-qth-card/70 border border-slate-700/90 rounded px-2 py-1 text-xs font-mono font-semibold text-slate-200 flex items-center select-all"
                                                             >
-                                                                {draftVtr[h.key] || ''}
+                                                                {h.valor}
                                                             </div>
                                                         </div>
                                                     ))}
@@ -944,7 +972,7 @@ export default function AbaRadioOperador({
                                                     >
                                                         <span>{cor.label}:</span>
                                                         <span>{coresEmp[cor.id] || 0}</span>
-                                                        {podeEditar && (
+                                                        {podeEditarEsteCard && (
                                                             <>
                                                                 <button
                                                                     type="button"
@@ -1107,9 +1135,8 @@ export default function AbaRadioOperador({
                                             setViaturaParaEmpenhar(rec.prefixoUpper)
                                         }
                                     }}
-                                    className={`w-full px-2.5 py-1.5 rounded-lg border text-left flex items-center justify-between gap-2 text-[11px] font-extrabold uppercase transition-all ${
-                                        podeEditar ? 'cursor-pointer' : 'cursor-default opacity-85'
-                                    } ${rec.meta.rowClass
+                                    className={`w-full px-2.5 py-1.5 rounded-lg border text-left flex items-center justify-between gap-2 text-[11px] font-extrabold uppercase transition-all ${podeEditar ? 'cursor-pointer' : 'cursor-default opacity-85'
+                                        } ${rec.meta.rowClass
                                         } ${selecionado
                                             ? 'ring-2 ring-qth-orange border-qth-orange'
                                             : podeEditar
