@@ -2,20 +2,88 @@ import { useEffect, useState, lazy, Suspense } from 'react'
 import { supabase } from './lib/supabase'
 import Login from './components/Login'
 import PrimeiroAcesso from './components/PrimeiroAcesso'
-import { Building2, LogOut, Radio, Settings, ShieldAlert, Truck, User } from 'lucide-react'
+import GuardaAuditoria from './components/GuardaAuditoria'
+import PaginaErro from './pages/PaginaErro'
+import { Building2, ClipboardCheck, LogOut, Radio, Settings, Truck, User } from 'lucide-react'
 
 const PainelCentral = lazy(() => import('./components/PainelCentral'))
 const PainelFrota = lazy(() => import('./components/PainelFrota'))
 const PainelGestor = lazy(() => import('./components/PainelGestor'))
 const PainelInstituicoes = lazy(() => import('./components/PainelInstituicoes'))
 const PainelPerfil = lazy(() => import('./components/PainelPerfil'))
+const AuditoriaJanelaPage = lazy(() => import('./pages/AuditoriaJanelaPage'))
+const ValidarPericiaPage = lazy(() => import('./pages/ValidarPericiaPage'))
+
+const ROTAS_CONHECIDAS = new Set(['', '/', '/auditoria', '/validar-pericia', '/verificar-pericia'])
+
+function normalizarCaminho() {
+  return window.location.pathname.replace(/\/+$/, '').toLowerCase()
+}
+
+function isRotaAuditoriaAtual() {
+  return normalizarCaminho() === '/auditoria'
+}
+
+function isRotaValidarPericiaAtual() {
+  const caminho = normalizarCaminho()
+  return caminho === '/validar-pericia' || caminho === '/verificar-pericia'
+}
+
+function isRotaDesconhecidaAtual() {
+  return !ROTAS_CONHECIDAS.has(normalizarCaminho())
+}
 
 export default function App() {
   const [session, setSession] = useState(null)
   const [perfil, setPerfil] = useState(null)
   const [carregando, setCarregando] = useState(true)
+  const [erroSessao, setErroSessao] = useState('')
   const [abaAtiva, setAbaAtiva] = useState('CENTRAL')
   const [abasVisitadas, setAbasVisitadas] = useState({ CENTRAL: true })
+  const [rotaAuditoria, setRotaAuditoria] = useState(() => isRotaAuditoriaAtual())
+  const [rotaValidarPericia, setRotaValidarPericia] = useState(() => isRotaValidarPericiaAtual())
+  const [rotaNaoEncontrada, setRotaNaoEncontrada] = useState(() => isRotaDesconhecidaAtual())
+
+  function sincronizarRotas() {
+    setRotaAuditoria(isRotaAuditoriaAtual())
+    setRotaValidarPericia(isRotaValidarPericiaAtual())
+    setRotaNaoEncontrada(isRotaDesconhecidaAtual())
+  }
+
+  useEffect(() => {
+    function handlePopState() {
+      sincronizarRotas()
+    }
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
+
+  function navegarParaAuditoria() {
+    if (normalizarCaminho() !== '/auditoria') {
+      window.history.pushState({}, '', '/auditoria')
+    }
+    sincronizarRotas()
+  }
+
+  function navegarParaValidarPericia() {
+    if (!isRotaValidarPericiaAtual()) {
+      window.history.pushState({}, '', '/verificar-pericia')
+    }
+    sincronizarRotas()
+  }
+
+  function voltarParaPainelCentral() {
+    const caminho = normalizarCaminho()
+    if (
+      caminho === '/auditoria' ||
+      caminho === '/validar-pericia' ||
+      caminho === '/verificar-pericia' ||
+      !ROTAS_CONHECIDAS.has(caminho)
+    ) {
+      window.history.pushState({}, '', '/')
+    }
+    sincronizarRotas()
+  }
 
   useEffect(() => {
     setAbasVisitadas((prev) => (prev[abaAtiva] ? prev : { ...prev, [abaAtiva]: true }))
@@ -40,23 +108,61 @@ export default function App() {
     return () => document.removeEventListener('mousedown', handleCliqueAreaVazia)
   }, [])
 
-  useEffect(() => {
-    let ativo = true
-
-    supabase.auth.getSession().then(({ data: { session: sessaoAtual } }) => {
-      if (!ativo) return
+  async function inicializarSessao() {
+    setErroSessao('')
+    setCarregando(true)
+    try {
+      const {
+        data: { session: sessaoAtual },
+        error,
+      } = await supabase.auth.getSession()
+      if (error) {
+        setErroSessao(error.message || 'Falha ao consultar sessão ativa.')
+        setCarregando(false)
+        return
+      }
       setSession(sessaoAtual)
       if (sessaoAtual?.user?.id) {
-        carregarPerfil(sessaoAtual.user.id, { bloquearTela: true })
+        await carregarPerfil(sessaoAtual.user.id, { bloquearTela: true })
       } else {
         setCarregando(false)
       }
-    })
+    } catch (err) {
+      setErroSessao(err?.message || 'Erro inesperado ao verificar sessão.')
+      setCarregando(false)
+    }
+  }
+
+  useEffect(() => {
+    let ativo = true
+
+    supabase.auth
+      .getSession()
+      .then(({ data: { session: sessaoAtual }, error }) => {
+        if (!ativo) return
+        if (error) {
+          setErroSessao(error.message || 'Falha ao consultar sessão ativa.')
+          setCarregando(false)
+          return
+        }
+        setSession(sessaoAtual)
+        if (sessaoAtual?.user?.id) {
+          carregarPerfil(sessaoAtual.user.id, { bloquearTela: true })
+        } else {
+          setCarregando(false)
+        }
+      })
+      .catch((err) => {
+        if (!ativo) return
+        setErroSessao(err?.message || 'Erro inesperado ao verificar sessão.')
+        setCarregando(false)
+      })
 
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, novaSessao) => {
       if (!ativo) return
+      setErroSessao('')
       setSession(novaSessao)
 
       if (!novaSessao) {
@@ -98,6 +204,44 @@ export default function App() {
     await supabase.auth.signOut()
   }
 
+  if (rotaValidarPericia) {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-qth-bg flex items-center justify-center">
+            <span className="text-sm text-slate-400 animate-pulse">CARREGANDO VALIDADOR...</span>
+          </div>
+        }
+      >
+        <ValidarPericiaPage />
+      </Suspense>
+    )
+  }
+
+  if (rotaNaoEncontrada) {
+    return (
+      <PaginaErro
+        codigo="404"
+        detalhe={window.location.pathname}
+        onVoltar={voltarParaPainelCentral}
+        onIrValidacao={navegarParaValidarPericia}
+      />
+    )
+  }
+
+  if (erroSessao) {
+    return (
+      <PaginaErro
+        codigo="500"
+        titulo="Falha ao verificar sessão"
+        descricao="Não foi possível validar sua sessão ou comunicação com o servidor no momento."
+        detalhe={erroSessao}
+        onTentarNovamente={inicializarSessao}
+        onVoltar={voltarParaPainelCentral}
+      />
+    )
+  }
+
   if (carregando) {
     return (
       <div className="min-h-screen bg-qth-bg flex items-center justify-center">
@@ -115,26 +259,21 @@ export default function App() {
   const isMaster = Boolean(perfil?.is_platform_owner)
 
   if (!perfil || perfil.ativo === false || cargo === 'TRIPULANTE') {
+    const motivoRestricao =
+      perfil?.ativo === false
+        ? 'Seu usuário está inativo no sistema. Procure a coordenação.'
+        : cargo === 'TRIPULANTE'
+          ? 'Seu perfil é operacional de viatura. Utilize o aplicativo móvel QTH Logs.'
+          : 'Seu usuário ainda não possui um perfil operacional vinculado.'
+
     return (
-      <div className="min-h-screen bg-qth-bg flex items-center justify-center p-4">
-        <div className="max-w-sm w-full bg-qth-card border border-slate-700 rounded-2xl p-6 text-center space-y-4">
-          <ShieldAlert className="w-10 h-10 text-qth-yellow mx-auto" />
-          <h2 className="text-lg font-bold text-white uppercase">Acesso Restrito à Central</h2>
-          <p className="text-xs text-slate-300">
-            {perfil?.ativo === false
-              ? 'Seu usuário está inativo no sistema. Procure a coordenação.'
-              : cargo === 'TRIPULANTE'
-                ? 'Seu perfil é operacional de viatura. Utilize o aplicativo móvel QTH Logs.'
-                : 'Seu usuário ainda não possui um perfil operacional vinculado.'}
-          </p>
-          <button
-            onClick={handleLogout}
-            className="w-full bg-qth-red hover:bg-red-700 text-white font-bold py-2 rounded-lg text-xs cursor-pointer"
-          >
-            SAIR
-          </button>
-        </div>
-      </div>
+      <PaginaErro
+        codigo="403"
+        titulo="Acesso Restrito à Central"
+        descricao={motivoRestricao}
+        detalhe={cargo ? `Perfil: ${cargo}` : session.user.email}
+        onSair={handleLogout}
+      />
     )
   }
 
@@ -161,9 +300,12 @@ export default function App() {
 
           <nav className="flex items-center gap-1 flex-wrap">
             <button
-              onClick={() => setAbaAtiva('CENTRAL')}
+              onClick={() => {
+                voltarParaPainelCentral()
+                setAbaAtiva('CENTRAL')
+              }}
               className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                abaAtiva === 'CENTRAL'
+                !rotaAuditoria && abaAtiva === 'CENTRAL'
                   ? 'bg-qth-orange text-white'
                   : 'text-slate-300 hover:bg-slate-700/60'
               }`}
@@ -174,9 +316,12 @@ export default function App() {
 
             {podeAcessarFrota && (
               <button
-                onClick={() => setAbaAtiva('FROTA')}
+                onClick={() => {
+                  voltarParaPainelCentral()
+                  setAbaAtiva('FROTA')
+                }}
                 className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                  abaAtiva === 'FROTA'
+                  !rotaAuditoria && abaAtiva === 'FROTA'
                     ? 'bg-qth-orange text-white'
                     : 'text-slate-300 hover:bg-slate-700/60'
                 }`}
@@ -188,9 +333,12 @@ export default function App() {
 
             {isGestorOuCoord && (
               <button
-                onClick={() => setAbaAtiva('GESTOR')}
+                onClick={() => {
+                  voltarParaPainelCentral()
+                  setAbaAtiva('GESTOR')
+                }}
                 className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                  abaAtiva === 'GESTOR'
+                  !rotaAuditoria && abaAtiva === 'GESTOR'
                     ? 'bg-qth-orange text-white'
                     : 'text-slate-300 hover:bg-slate-700/60'
                 }`}
@@ -200,11 +348,28 @@ export default function App() {
               </button>
             )}
 
+            {isGestorOuCoord && (
+              <button
+                onClick={navegarParaAuditoria}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  rotaAuditoria
+                    ? 'bg-qth-orange text-white'
+                    : 'text-slate-300 hover:bg-slate-700/60'
+                }`}
+              >
+                <ClipboardCheck className="w-3.5 h-3.5" />
+                <span>AUDITORIA</span>
+              </button>
+            )}
+
             {isMaster && (
               <button
-                onClick={() => setAbaAtiva('INSTITUICOES')}
+                onClick={() => {
+                  voltarParaPainelCentral()
+                  setAbaAtiva('INSTITUICOES')
+                }}
                 className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                  abaAtiva === 'INSTITUICOES'
+                  !rotaAuditoria && abaAtiva === 'INSTITUICOES'
                     ? 'bg-qth-orange text-white'
                     : 'text-slate-300 hover:bg-slate-700/60'
                 }`}
@@ -215,9 +380,12 @@ export default function App() {
             )}
 
             <button
-              onClick={() => setAbaAtiva('PERFIL')}
+              onClick={() => {
+                voltarParaPainelCentral()
+                setAbaAtiva('PERFIL')
+              }}
               className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                abaAtiva === 'PERFIL'
+                !rotaAuditoria && abaAtiva === 'PERFIL'
                   ? 'bg-qth-orange text-white'
                   : 'text-slate-300 hover:bg-slate-700/60'
               }`}
@@ -251,38 +419,46 @@ export default function App() {
             </div>
           }
         >
-          {abasVisitadas.CENTRAL && (
-            <div className={abaAtiva === 'CENTRAL' ? 'block' : 'hidden'}>
-              <PainelCentral perfil={perfil} />
-            </div>
-          )}
+          {rotaAuditoria ? (
+            <GuardaAuditoria perfil={perfil} onVoltarCentral={voltarParaPainelCentral}>
+              <AuditoriaJanelaPage perfil={perfil} session={session} />
+            </GuardaAuditoria>
+          ) : (
+            <>
+              {abasVisitadas.CENTRAL && (
+                <div className={abaAtiva === 'CENTRAL' ? 'block' : 'hidden'}>
+                  <PainelCentral perfil={perfil} />
+                </div>
+              )}
 
-          {abasVisitadas.FROTA && podeAcessarFrota && (
-            <div className={abaAtiva === 'FROTA' ? 'block' : 'hidden'}>
-              <PainelFrota perfil={perfil} />
-            </div>
-          )}
+              {abasVisitadas.FROTA && podeAcessarFrota && (
+                <div className={abaAtiva === 'FROTA' ? 'block' : 'hidden'}>
+                  <PainelFrota perfil={perfil} />
+                </div>
+              )}
 
-          {abasVisitadas.GESTOR && isGestorOuCoord && (
-            <div className={abaAtiva === 'GESTOR' ? 'block' : 'hidden'}>
-              <PainelGestor perfilLogado={perfil} />
-            </div>
-          )}
+              {abasVisitadas.GESTOR && isGestorOuCoord && (
+                <div className={abaAtiva === 'GESTOR' ? 'block' : 'hidden'}>
+                  <PainelGestor perfilLogado={perfil} />
+                </div>
+              )}
 
-          {abasVisitadas.INSTITUICOES && isMaster && (
-            <div className={abaAtiva === 'INSTITUICOES' ? 'block' : 'hidden'}>
-              <PainelInstituicoes perfilLogado={perfil} />
-            </div>
-          )}
+              {abasVisitadas.INSTITUICOES && isMaster && (
+                <div className={abaAtiva === 'INSTITUICOES' ? 'block' : 'hidden'}>
+                  <PainelInstituicoes perfilLogado={perfil} />
+                </div>
+              )}
 
-          {abasVisitadas.PERFIL && (
-            <div className={abaAtiva === 'PERFIL' ? 'block' : 'hidden'}>
-              <PainelPerfil
-                perfil={perfil}
-                sessionEmail={session.user.email}
-                onPerfilAtualizado={() => carregarPerfil(session.user.id, { bloquearTela: false })}
-              />
-            </div>
+              {abasVisitadas.PERFIL && (
+                <div className={abaAtiva === 'PERFIL' ? 'block' : 'hidden'}>
+                  <PainelPerfil
+                    perfil={perfil}
+                    sessionEmail={session.user.email}
+                    onPerfilAtualizado={() => carregarPerfil(session.user.id, { bloquearTela: false })}
+                  />
+                </div>
+              )}
+            </>
           )}
         </Suspense>
       </main>

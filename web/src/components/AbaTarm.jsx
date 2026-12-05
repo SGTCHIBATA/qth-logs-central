@@ -15,6 +15,7 @@ export default function AbaTarm({
     editTarm,
     setEditTarm,
     podeCriarOuEditarTarm,
+    ocorrenciaFinalizada = false,
     salvandoSecao,
     listaEstados,
     cidadesEditTarmUrb,
@@ -23,19 +24,23 @@ export default function AbaTarm({
     handleSalvarTarm,
     handleAlterarPrioridadeImediata,
 }) {
+    const podeEditar = Boolean(podeCriarOuEditarTarm) && !ocorrenciaFinalizada
+
     function aoClicarPrioridade(prioId) {
-        if (!podeCriarOuEditarTarm) return
+        if (!podeEditar) return
         setEditTarm((prev) => (prev ? { ...prev, prioridade: prioId } : prev))
         handleAlterarPrioridadeImediata?.(prioId)
     }
 
     return (
         <div className="space-y-4">
-            {!podeCriarOuEditarTarm && (
+            {!podeEditar && (
                 <div className="bg-yellow-500/10 border border-yellow-500/40 text-yellow-200 text-xs p-2.5 rounded-lg flex items-center gap-2">
                     <Lock className="w-4 h-4 shrink-0" />
                     <span>
-                        Apenas TARM, Médicos Reguladores, Coordenadores e Gestores podem editar os dados do TARM.
+                        {ocorrenciaFinalizada
+                            ? 'Ocorrência finalizada: dados do TARM em modo somente leitura.'
+                            : 'Apenas TARM, Médicos Reguladores, Coordenadores e Gestores podem editar os dados do TARM.'}
                     </span>
                 </div>
             )}
@@ -48,7 +53,7 @@ export default function AbaTarm({
                     <button
                         key={prio.id}
                         type="button"
-                        disabled={!podeCriarOuEditarTarm || salvandoSecao}
+                        disabled={!podeEditar || salvandoSecao}
                         onClick={() => aoClicarPrioridade(prio.id)}
                         className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold uppercase border cursor-pointer disabled:opacity-60 ${editTarm.prioridade === prio.id
                             ? prio.btnAtivo
@@ -67,7 +72,7 @@ export default function AbaTarm({
                     </label>
                     <input
                         type="text"
-                        disabled={!podeCriarOuEditarTarm}
+                        disabled={!podeEditar}
                         value={editTarm.numero_ocorrencia || ''}
                         onChange={(e) =>
                             setEditTarm({
@@ -85,7 +90,7 @@ export default function AbaTarm({
                     </label>
                     <input
                         type="text"
-                        disabled={!podeCriarOuEditarTarm}
+                        disabled={!podeEditar}
                         value={editTarm.solicitante_nome || ''}
                         onChange={(e) =>
                             setEditTarm({
@@ -103,7 +108,7 @@ export default function AbaTarm({
                     </label>
                     <input
                         type="text"
-                        disabled={!podeCriarOuEditarTarm}
+                        disabled={!podeEditar}
                         value={editTarm.solicitante_telefone || ''}
                         onChange={(e) =>
                             setEditTarm({
@@ -122,7 +127,7 @@ export default function AbaTarm({
                     <input
                         type="number"
                         min={1}
-                        disabled={!podeCriarOuEditarTarm}
+                        disabled={!podeEditar}
                         value={editTarm.numero_vitimas || 1}
                         onChange={(e) =>
                             setEditTarm({ ...editTarm, numero_vitimas: e.target.value })
@@ -135,7 +140,7 @@ export default function AbaTarm({
                     label="Natureza"
                     opcoes={NATUREZAS_ATENDIMENTO}
                     valor={editTarm.tipo_atendimento || 'PRIMÁRIO'}
-                    disabled={!podeCriarOuEditarTarm}
+                    disabled={!podeEditar}
                     onChange={(val) =>
                         setEditTarm({ ...editTarm, tipo_atendimento: val })
                     }
@@ -145,7 +150,7 @@ export default function AbaTarm({
                     label="Tipo de Local"
                     opcoes={TIPOS_LOCAL}
                     valor={editTarm.tipo_local || 'DOMICÍLIO'}
-                    disabled={!podeCriarOuEditarTarm}
+                    disabled={!podeEditar}
                     onChange={(val) => setEditTarm({ ...editTarm, tipo_local: val })}
                 />
 
@@ -155,7 +160,7 @@ export default function AbaTarm({
                     </label>
                     <input
                         type="text"
-                        disabled={!podeCriarOuEditarTarm}
+                        disabled={!podeEditar}
                         value={editTarm.motivo || ''}
                         onChange={(e) =>
                             setEditTarm({ ...editTarm, motivo: e.target.value.toUpperCase() })
@@ -175,7 +180,7 @@ export default function AbaTarm({
                             <button
                                 key={v}
                                 type="button"
-                                disabled={!podeCriarOuEditarTarm}
+                                disabled={!podeEditar}
                                 onClick={() => {
                                     setEditTarm({ ...editTarm, tipo_via: v })
                                 }}
@@ -192,7 +197,7 @@ export default function AbaTarm({
                     <BlocoLocalizacaoRapida
                         dados={editTarm}
                         setDados={setEditTarm}
-                        desabilitado={!podeCriarOuEditarTarm}
+                        desabilitado={!podeEditar}
                         resetKey={ocorrenciaSelecionada?.id || ''}
                     />
 
@@ -200,7 +205,7 @@ export default function AbaTarm({
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                             <input
                                 type="text"
-                                disabled={!podeCriarOuEditarTarm}
+                                disabled={!podeEditar}
                                 placeholder="VIA 1"
                                 value={editTarm.via1 || ''}
                                 onChange={(e) =>
@@ -213,7 +218,7 @@ export default function AbaTarm({
                             />
                             <input
                                 type="text"
-                                disabled={!podeCriarOuEditarTarm}
+                                disabled={!podeEditar}
                                 placeholder="VIA 2 / CRUZAMENTO"
                                 value={editTarm.via2 || ''}
                                 onChange={(e) =>
@@ -226,7 +231,7 @@ export default function AbaTarm({
                             />
                             <input
                                 type="text"
-                                disabled={!podeCriarOuEditarTarm}
+                                disabled={!podeEditar}
                                 placeholder="NÚMERO"
                                 value={editTarm.numero_end || ''}
                                 onChange={(e) =>
@@ -239,7 +244,7 @@ export default function AbaTarm({
                             />
                             <input
                                 type="text"
-                                disabled={!podeCriarOuEditarTarm}
+                                disabled={!podeEditar}
                                 placeholder="BAIRRO"
                                 value={editTarm.bairro || ''}
                                 onChange={(e) =>
@@ -252,7 +257,7 @@ export default function AbaTarm({
                             />
                             <input
                                 type="text"
-                                disabled={!podeCriarOuEditarTarm}
+                                disabled={!podeEditar}
                                 placeholder="PONTO DE REFERÊNCIA"
                                 value={editTarm.ponto_referencia || ''}
                                 onChange={(e) =>
@@ -267,7 +272,7 @@ export default function AbaTarm({
                                 label="UF"
                                 opcoes={listaEstados}
                                 valor={editTarm.estado || ''}
-                                disabled={!podeCriarOuEditarTarm}
+                                disabled={!podeEditar}
                                 onChange={(uf) =>
                                     setEditTarm({ ...editTarm, estado: uf, cidade_urb: '' })
                                 }
@@ -276,7 +281,7 @@ export default function AbaTarm({
                                 label="Cidade"
                                 opcoes={cidadesEditTarmUrb}
                                 valor={editTarm.cidade_urb || ''}
-                                disabled={!podeCriarOuEditarTarm}
+                                disabled={!podeEditar}
                                 permiteTextoLivre={true}
                                 onChange={(cid) =>
                                     setEditTarm({ ...editTarm, cidade_urb: cid })
@@ -287,7 +292,7 @@ export default function AbaTarm({
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                             <input
                                 type="text"
-                                disabled={!podeCriarOuEditarTarm}
+                                disabled={!podeEditar}
                                 placeholder="PREFIXO (BR / PR)"
                                 value={editTarm.rodovia_jurisdicao || ''}
                                 onChange={(e) =>
@@ -300,7 +305,7 @@ export default function AbaTarm({
                             />
                             <input
                                 type="text"
-                                disabled={!podeCriarOuEditarTarm}
+                                disabled={!podeEditar}
                                 placeholder="CÓDIGO RODOVIA"
                                 value={editTarm.rodovia_codigo || ''}
                                 onChange={(e) =>
@@ -313,7 +318,7 @@ export default function AbaTarm({
                             />
                             <input
                                 type="text"
-                                disabled={!podeCriarOuEditarTarm}
+                                disabled={!podeEditar}
                                 placeholder="KM"
                                 value={editTarm.rodovia_km || ''}
                                 onChange={(e) =>
@@ -323,7 +328,7 @@ export default function AbaTarm({
                             />
                             <input
                                 type="text"
-                                disabled={!podeCriarOuEditarTarm}
+                                disabled={!podeEditar}
                                 placeholder="PONTO DE REFERÊNCIA"
                                 value={editTarm.ponto_referencia || ''}
                                 onChange={(e) =>
@@ -338,7 +343,7 @@ export default function AbaTarm({
                                 label="UF Rodovia"
                                 opcoes={listaEstados}
                                 valor={editTarm.rodovia_uf || ''}
-                                disabled={!podeCriarOuEditarTarm}
+                                disabled={!podeEditar}
                                 onChange={(uf) =>
                                     setEditTarm({
                                         ...editTarm,
@@ -351,7 +356,7 @@ export default function AbaTarm({
                                 label="Município Rodovia"
                                 opcoes={cidadesEditTarmRod}
                                 valor={editTarm.rodovia_cidade || ''}
-                                disabled={!podeCriarOuEditarTarm}
+                                disabled={!podeEditar}
                                 permiteTextoLivre={true}
                                 onChange={(cid) =>
                                     setEditTarm({ ...editTarm, rodovia_cidade: cid })
@@ -372,7 +377,7 @@ export default function AbaTarm({
                     </div>
                     <input
                         type="text"
-                        disabled={!podeCriarOuEditarTarm}
+                        disabled={!podeEditar}
                         placeholder="INSTITUIÇÃO ORIGEM"
                         value={editTarm.origem_instituicao || ''}
                         onChange={(e) =>
@@ -386,7 +391,7 @@ export default function AbaTarm({
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         <input
                             type="text"
-                            disabled={!podeCriarOuEditarTarm}
+                            disabled={!podeEditar}
                             placeholder="RUA"
                             value={editTarm.origem_rua || ''}
                             onChange={(e) =>
@@ -399,7 +404,7 @@ export default function AbaTarm({
                         />
                         <input
                             type="text"
-                            disabled={!podeCriarOuEditarTarm}
+                            disabled={!podeEditar}
                             placeholder="Nº"
                             value={editTarm.origem_numero || ''}
                             onChange={(e) =>
@@ -414,7 +419,7 @@ export default function AbaTarm({
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         <input
                             type="text"
-                            disabled={!podeCriarOuEditarTarm}
+                            disabled={!podeEditar}
                             placeholder="BAIRRO"
                             value={editTarm.origem_bairro || ''}
                             onChange={(e) =>
@@ -429,7 +434,7 @@ export default function AbaTarm({
                             label="UF"
                             opcoes={listaEstados}
                             valor={editTarm.origem_uf || ''}
-                            disabled={!podeCriarOuEditarTarm}
+                            disabled={!podeEditar}
                             onChange={(uf) =>
                                 setEditTarm({
                                     ...editTarm,
@@ -442,7 +447,7 @@ export default function AbaTarm({
                             label="Cidade"
                             opcoes={cidadesEditTarmOrig}
                             valor={editTarm.origem_cidade || ''}
-                            disabled={!podeCriarOuEditarTarm}
+                            disabled={!podeEditar}
                             permiteTextoLivre={true}
                             onChange={(cid) =>
                                 setEditTarm({ ...editTarm, origem_cidade: cid })
@@ -459,7 +464,7 @@ export default function AbaTarm({
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                     <input
                         type="text"
-                        disabled={!podeCriarOuEditarTarm}
+                        disabled={!podeEditar}
                         placeholder="NOME DO PACIENTE"
                         value={editTarm.nome_paciente || ''}
                         onChange={(e) =>
@@ -472,7 +477,7 @@ export default function AbaTarm({
                     />
                     <input
                         type="text"
-                        disabled={!podeCriarOuEditarTarm}
+                        disabled={!podeEditar}
                         placeholder="IDADE"
                         value={editTarm.idade_paciente || ''}
                         onChange={(e) =>
@@ -488,7 +493,7 @@ export default function AbaTarm({
                         opcoes={TIPOS_IDADE}
                         valor={editTarm.tipo_idade_paciente || ''}
                         placeholder="SELECIONE..."
-                        disabled={!podeCriarOuEditarTarm}
+                        disabled={!podeEditar}
                         onChange={(val) =>
                             setEditTarm({ ...editTarm, tipo_idade_paciente: val })
                         }
@@ -498,7 +503,7 @@ export default function AbaTarm({
                         opcoes={SEXOS_PACIENTE}
                         valor={editTarm.sexo_paciente || ''}
                         placeholder="SELECIONE..."
-                        disabled={!podeCriarOuEditarTarm}
+                        disabled={!podeEditar}
                         onChange={(val) =>
                             setEditTarm({ ...editTarm, sexo_paciente: val })
                         }
@@ -506,7 +511,7 @@ export default function AbaTarm({
                 </div>
             </div>
 
-            {podeCriarOuEditarTarm && (
+            {podeEditar && (
                 <div className="flex justify-end">
                     <button
                         type="button"

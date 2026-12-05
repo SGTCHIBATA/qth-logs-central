@@ -138,6 +138,12 @@ export default function ModalOcorrencia({
     const nomeConsorcioOc = mapaInstituicoes[ocorrenciaSelecionada.instituicao_id] || ''
     const isFinalizada = String(ocorrenciaSelecionada.status_ocorrencia || '').toUpperCase() === 'FINALIZADA'
     const encComQtaPendente = Boolean(ocorrenciaSelecionada.encerrada_com_qta_pendente)
+    const bloqueioLeituraTotal = isFinalizada
+
+    const podeTarmEfetivo = Boolean(podeCriarOuEditarTarm) && !bloqueioLeituraTotal
+    const podeClinicaEfetivo = Boolean(podeEditarClinicaPaciente) && !bloqueioLeituraTotal
+    const podeReguladorEfetivo = Boolean(podeEditarRegulador) && !bloqueioLeituraTotal
+    const podeRadioEfetivo = Boolean(podeEditarRadio) && !bloqueioLeituraTotal
 
     function obterPlantaoDoEmpenho(emp) {
         if (!Array.isArray(plantoesAtivos) || plantoesAtivos.length === 0) return null
@@ -197,12 +203,12 @@ export default function ModalOcorrencia({
                             </span>
                             {isFinalizada && encComQtaPendente && (
                                 <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/50 uppercase">
-                                    QTA PENDENTE • GRAVAÇÃO SILENCIOSA ATIVA
+                                    QTA PENDENTE • SOMENTE LEITURA
                                 </span>
                             )}
                             {isFinalizada && !encComQtaPendente && (
                                 <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-slate-700 text-slate-200 border border-slate-500 uppercase">
-                                    ENCERRADA • ESCRITA BLOQUEADA
+                                    ENCERRADA • MODO SOMENTE LEITURA
                                 </span>
                             )}
                             {ocorrenciaSelecionada.protocolo_imv && (
@@ -218,7 +224,7 @@ export default function ModalOcorrencia({
                     </div>
 
                     <div className="flex items-center gap-2">
-                        {construirUrlRota(ocorrenciaSelecionada) && (
+                        {!bloqueioLeituraTotal && construirUrlRota(ocorrenciaSelecionada) && (
                             <a
                                 href={construirUrlRota(ocorrenciaSelecionada)}
                                 target="_blank"
@@ -247,19 +253,19 @@ export default function ModalOcorrencia({
                             id: 'TARM',
                             label: 'TARM',
                             icon: PhoneCall,
-                            perm: podeCriarOuEditarTarm,
+                            perm: podeTarmEfetivo,
                         },
                         {
                             id: 'REGULADOR',
                             label: 'REGULADOR',
                             icon: Stethoscope,
-                            perm: podeEditarClinicaPaciente,
+                            perm: podeClinicaEfetivo,
                         },
                         {
                             id: 'RADIO_OPERADOR',
                             label: 'RÁDIO OPERADOR',
                             icon: Truck,
-                            perm: podeEditarRadio,
+                            perm: podeRadioEfetivo,
                         },
                     ].map((tab) => {
                         const IconComp = tab.icon
@@ -282,13 +288,26 @@ export default function ModalOcorrencia({
                                 {!tab.perm && (
                                     <Lock
                                         className="w-3 h-3 text-slate-500"
-                                        title="Somente visualização para o seu cargo"
+                                        title={
+                                            bloqueioLeituraTotal
+                                                ? 'Ocorrência finalizada: modo somente leitura'
+                                                : 'Somente visualização para o seu cargo'
+                                        }
                                     />
                                 )}
                             </button>
                         )
                     })}
                 </div>
+
+                {bloqueioLeituraTotal && (
+                    <div className="mx-4 mt-3 bg-slate-800/90 border border-slate-600 text-slate-200 text-xs font-semibold px-3 py-2 rounded-lg flex items-center gap-2">
+                        <Lock className="w-4 h-4 text-qth-orange shrink-0" />
+                        <span>
+                            Ocorrência FINALIZADA: todos os campos, ações e acionamentos de recursos estão bloqueados em modo somente leitura.
+                        </span>
+                    </div>
+                )}
 
                 {mensagemModal && (
                     <div className="mx-4 mt-3 bg-qth-blue/20 border border-blue-500/40 text-blue-200 text-xs font-semibold px-3 py-2 rounded-lg flex items-center justify-between">
@@ -522,7 +541,8 @@ export default function ModalOcorrencia({
                             ocorrenciaSelecionada={ocorrenciaSelecionada}
                             editTarm={editTarm}
                             setEditTarm={setEditTarm}
-                            podeCriarOuEditarTarm={podeCriarOuEditarTarm}
+                            podeCriarOuEditarTarm={podeTarmEfetivo}
+                            ocorrenciaFinalizada={bloqueioLeituraTotal}
                             salvandoSecao={salvandoSecao}
                             listaEstados={listaEstados}
                             cidadesEditTarmUrb={cidadesEditTarmUrb}
@@ -542,8 +562,9 @@ export default function ModalOcorrencia({
                             setEditRegulador={setEditRegulador}
                             empenhosDaOcorrencia={empenhosDaOcorrencia}
                             evolucoesDaOcorrencia={evolucoesDaOcorrencia}
-                            podeEditarClinicaPaciente={podeEditarClinicaPaciente}
-                            podeEditarRegulador={podeEditarRegulador}
+                            podeEditarClinicaPaciente={podeClinicaEfetivo}
+                            podeEditarRegulador={podeReguladorEfetivo}
+                            ocorrenciaFinalizada={bloqueioLeituraTotal}
                             salvandoSecao={salvandoSecao}
                             rascunhosVtr={rascunhosVtr}
                             novoPacientePorVtr={novoPacientePorVtr}
@@ -587,7 +608,8 @@ export default function ModalOcorrencia({
                             setEditRadio={setEditRadio}
                             viaturaParaEmpenhar={viaturaParaEmpenhar}
                             setViaturaParaEmpenhar={setViaturaParaEmpenhar}
-                            podeEditarRadio={podeEditarRadio}
+                            podeEditarRadio={podeRadioEfetivo}
+                            ocorrenciaFinalizada={bloqueioLeituraTotal}
                             salvandoSecao={salvandoSecao}
                             recursosOrdenadosMiniPainel={recursosOrdenadosMiniPainel}
                             normalizarRecursosSolicitados={normalizarRecursosSolicitados}

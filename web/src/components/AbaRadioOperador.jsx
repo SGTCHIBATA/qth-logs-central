@@ -84,6 +84,7 @@ export default function AbaRadioOperador({
     viaturaParaEmpenhar,
     setViaturaParaEmpenhar,
     podeEditarRadio,
+    ocorrenciaFinalizada = false,
     salvandoSecao,
     recursosOrdenadosMiniPainel,
     normalizarRecursosSolicitados,
@@ -97,12 +98,13 @@ export default function AbaRadioOperador({
     handleRemoverSolicitacaoDespacho,
     setMensagemModal,
 }) {
+    const podeEditar = Boolean(podeEditarRadio) && !ocorrenciaFinalizada
     const [solicitacaoPreparando, setSolicitacaoPreparando] = useState(null)
 
     const naturezaOc = (ocorrenciaSelecionada?.tipo_atendimento || 'PRIMÁRIO').toUpperCase()
     const isTransferencia = naturezaOc !== 'PRIMÁRIO'
     const enderecoOc = formatarEnderecoOcorrencia(ocorrenciaSelecionada)
-    const urlRotaOc = construirUrlRota(ocorrenciaSelecionada)
+    const urlRotaOc = ocorrenciaFinalizada ? '' : construirUrlRota(ocorrenciaSelecionada)
 
     const mapaOcorrenciasPorId = useMemo(() => {
         const mapa = new Map()
@@ -267,8 +269,8 @@ export default function AbaRadioOperador({
     }, [empenhosDaOcorrencia])
 
     const podeFinalizarOcorrencia = useMemo(() => {
-        return !empenhosAtivos.some((emp) => !isEmpenhoEmQta(emp))
-    }, [empenhosAtivos])
+        return podeEditar && !empenhosAtivos.some((emp) => !isEmpenhoEmQta(emp))
+    }, [podeEditar, empenhosAtivos])
 
     const solicitacoesPendentes = useMemo(() => {
         const todas = normalizarRecursosSolicitados(ocorrenciaSelecionada?.recursos_solicitados)
@@ -276,7 +278,7 @@ export default function AbaRadioOperador({
     }, [ocorrenciaSelecionada?.recursos_solicitados, normalizarRecursosSolicitados])
 
     const recursosOrdenadosPopup = useMemo(() => {
-        if (!solicitacaoPreparando) return []
+        if (!solicitacaoPreparando || !podeEditar) return []
         const tipoSolicitado = (solicitacaoPreparando.recurso || '').trim().toUpperCase()
 
         return [...(viaturas || [])]
@@ -324,7 +326,7 @@ export default function AbaRadioOperador({
                 }
                 return a.prefixoUpper.localeCompare(b.prefixoUpper, 'pt-BR')
             })
-    }, [solicitacaoPreparando, viaturas, mapaInstituicoes, vinculoAtivoPorViatura, mapaOcorrenciasPorId, obterDraftVtr])
+    }, [solicitacaoPreparando, podeEditar, viaturas, mapaInstituicoes, vinculoAtivoPorViatura, mapaOcorrenciasPorId, obterDraftVtr])
 
     function obterInfoDirecionamentoCard(emp) {
         const dir = emp?.direcionamento_solicitacao
@@ -437,7 +439,7 @@ export default function AbaRadioOperador({
     }
 
     async function handleSelecionarRecursoNoPopup(rec) {
-        if (!podeEditarRadio || salvandoSecao || !solicitacaoPreparando) return
+        if (!podeEditar || salvandoSecao || !solicitacaoPreparando) return
         const reqItem = solicitacaoPreparando
         const recursoPedidoUpper = (reqItem.recurso || 'RECURSO').toUpperCase()
         const isAlternativo = rec.tipoUpper !== recursoPedidoUpper
@@ -474,11 +476,13 @@ export default function AbaRadioOperador({
 
     return (
         <div className="space-y-4">
-            {!podeEditarRadio && (
+            {!podeEditar && (
                 <div className="bg-yellow-500/10 border border-yellow-500/40 text-yellow-200 text-xs p-2.5 rounded-lg flex items-center gap-2">
                     <Lock className="w-4 h-4 shrink-0" />
                     <span>
-                        Apenas Rádio Operadores, Médicos Reguladores, Coordenadores e Gestores podem empenhar viaturas e lançar códigos J / QTA.
+                        {ocorrenciaFinalizada
+                            ? 'Ocorrência finalizada: despacho, empenho de recursos e dados do rádio em modo somente leitura.'
+                            : 'Apenas Rádio Operadores, Médicos Reguladores, Coordenadores e Gestores podem empenhar viaturas e lançar códigos J / QTA.'}
                     </span>
                 </div>
             )}
@@ -593,7 +597,7 @@ export default function AbaRadioOperador({
             </div>
 
             {renderPainelBalancoVitimas(ocorrenciaSelecionada, empenhosAtivos, {
-                permitirEditarVtr: podeEditarRadio,
+                permitirEditarVtr: podeEditar,
             })}
 
             {solicitacoesPendentes.length > 0 && (
@@ -634,7 +638,7 @@ export default function AbaRadioOperador({
                                         )}
                                     </div>
 
-                                    {podeEditarRadio && (
+                                    {podeEditar && (
                                         <div className="flex items-center gap-1.5">
                                             <button
                                                 type="button"
@@ -665,7 +669,7 @@ export default function AbaRadioOperador({
                 </div>
             )}
 
-            {solicitacaoPreparando && (
+            {solicitacaoPreparando && podeEditar && (
                 <div className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-3">
                     <div className="bg-qth-card border border-slate-600 rounded-2xl w-full max-w-2xl max-h-[82vh] flex flex-col overflow-hidden shadow-2xl">
                         <div className="bg-qth-bg border-b border-slate-700 px-4 py-3 flex items-center justify-between gap-2">
@@ -773,7 +777,7 @@ export default function AbaRadioOperador({
                                 Empenho Multi-VTR ({empenhosAtivos.length} vinculada(s))
                             </h4>
 
-                            {podeEditarRadio && (
+                            {podeEditar && (
                                 <div className="flex items-center gap-2">
                                     <div className="w-48">
                                         <SelectPesquisavel
@@ -821,7 +825,7 @@ export default function AbaRadioOperador({
                                         .replace(/\s*\[QTA\]\s*/gi, '')
                                         .trim()
                                     const podeExibirLixeira =
-                                        podeEditarRadio &&
+                                        podeEditar &&
                                         !emQta &&
                                         !STATUS_SEM_LIXEIRA_APOS_SAUDE.has(statusSelectLimpo)
 
@@ -858,8 +862,9 @@ export default function AbaRadioOperador({
                                                         <SelectPesquisavel
                                                             opcoes={OPCOES_STATUS_VTR_SEM_QTA}
                                                             valor={statusSelectLimpo}
-                                                            disabled={!podeEditarRadio}
+                                                            disabled={!podeEditar}
                                                             onChange={(novoSt) =>
+                                                                podeEditar &&
                                                                 handleAtualizarStatusEmpenho(
                                                                     emp,
                                                                     emQta ? `${novoSt} [QTA]` : novoSt
@@ -939,7 +944,7 @@ export default function AbaRadioOperador({
                                                     >
                                                         <span>{cor.label}:</span>
                                                         <span>{coresEmp[cor.id] || 0}</span>
-                                                        {podeEditarRadio && (
+                                                        {podeEditar && (
                                                             <>
                                                                 <button
                                                                     type="button"
@@ -976,7 +981,7 @@ export default function AbaRadioOperador({
                             label="Status da Ocorrência"
                             opcoes={STATUS_OCORRENCIA_OPCOES}
                             valor={editRadio.status_ocorrencia || 'PENDENTE'}
-                            disabled={!podeEditarRadio}
+                            disabled={!podeEditar}
                             onChange={(val) =>
                                 setEditRadio({ ...editRadio, status_ocorrencia: val })
                             }
@@ -986,7 +991,7 @@ export default function AbaRadioOperador({
                             label="Código J"
                             opcoes={CODIGOS_J}
                             valor={editRadio.codigo_j || ''}
-                            disabled={!podeEditarRadio}
+                            disabled={!podeEditar}
                             permiteTextoLivre={true}
                             placeholder="SELECIONE OU DIGITE CÓDIGO J"
                             onChange={(val) => setEditRadio({ ...editRadio, codigo_j: val })}
@@ -996,7 +1001,7 @@ export default function AbaRadioOperador({
                             label="Código QTA"
                             opcoes={CODIGOS_QTA}
                             valor={editRadio.codigo_qta || ''}
-                            disabled={!podeEditarRadio}
+                            disabled={!podeEditar}
                             permiteTextoLivre={true}
                             placeholder="SELECIONE OU DIGITE QTA"
                             onChange={(val) => setEditRadio({ ...editRadio, codigo_qta: val })}
@@ -1009,7 +1014,7 @@ export default function AbaRadioOperador({
                         </label>
                         <textarea
                             rows={2}
-                            disabled={!podeEditarRadio}
+                            disabled={!podeEditar}
                             value={editRadio.observacao_radio || ''}
                             onChange={(e) =>
                                 setEditRadio({
@@ -1021,7 +1026,7 @@ export default function AbaRadioOperador({
                         />
                     </div>
 
-                    {podeEditarRadio && (
+                    {podeEditar && (
                         <div className="flex flex-wrap items-center justify-end gap-2">
                             <button
                                 type="button"
@@ -1073,13 +1078,15 @@ export default function AbaRadioOperador({
                     </div>
 
                     <p className="text-[10px] text-slate-400">
-                        Clique no recurso para selecionar e clicar em <strong>EMPENHAR VTR</strong>.
+                        {podeEditar
+                            ? 'Clique no recurso para selecionar e clicar em EMPENHAR VTR.'
+                            : 'Lista de recursos em modo somente leitura.'}
                     </p>
 
                     <div className="space-y-1.5 max-h-[460px] overflow-y-auto pr-0.5">
                         {recursosOrdenadosMiniPainel.map((rec) => {
                             const selecionado =
-                                viaturaParaEmpenhar.toUpperCase() === rec.prefixoUpper
+                                podeEditar && viaturaParaEmpenhar.toUpperCase() === rec.prefixoUpper
                             const origemTag = obterEtiquetaOrigemRecurso(rec)
                             const vinculo =
                                 vinculoAtivoPorViatura.get(rec?.id) ||
@@ -1094,15 +1101,20 @@ export default function AbaRadioOperador({
                                 <button
                                     key={rec.id}
                                     type="button"
+                                    disabled={!podeEditar}
                                     onClick={() => {
-                                        if (podeEditarRadio) {
+                                        if (podeEditar) {
                                             setViaturaParaEmpenhar(rec.prefixoUpper)
                                         }
                                     }}
-                                    className={`w-full px-2.5 py-1.5 rounded-lg border text-left flex items-center justify-between gap-2 text-[11px] font-extrabold uppercase transition-all cursor-pointer ${rec.meta.rowClass
+                                    className={`w-full px-2.5 py-1.5 rounded-lg border text-left flex items-center justify-between gap-2 text-[11px] font-extrabold uppercase transition-all ${
+                                        podeEditar ? 'cursor-pointer' : 'cursor-default opacity-85'
+                                    } ${rec.meta.rowClass
                                         } ${selecionado
                                             ? 'ring-2 ring-qth-orange border-qth-orange'
-                                            : 'hover:brightness-110'
+                                            : podeEditar
+                                                ? 'hover:brightness-110'
+                                                : ''
                                         }`}
                                 >
                                     <div className="flex items-center gap-1.5 min-w-0">

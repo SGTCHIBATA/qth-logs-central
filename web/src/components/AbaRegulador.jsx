@@ -32,6 +32,7 @@ export default function AbaRegulador({
     evolucoesDaOcorrencia,
     podeEditarClinicaPaciente,
     podeEditarRegulador,
+    ocorrenciaFinalizada = false,
     salvandoSecao,
     rascunhosVtr,
     novoPacientePorVtr,
@@ -58,6 +59,9 @@ export default function AbaRegulador({
     handleSalvarRegulador,
     handleAdicionarEvolucao,
 }) {
+    const podeEditarClinica = Boolean(podeEditarClinicaPaciente) && !ocorrenciaFinalizada
+    const podeEditarReg = Boolean(podeEditarRegulador) && !ocorrenciaFinalizada
+
     const pacientesCena = normalizarPacientesVtr(editRegulador?.pacientes_cena)
     const draftCena = novoPacienteCena || {
         nome: '',
@@ -118,11 +122,13 @@ export default function AbaRegulador({
 
     return (
         <div className="space-y-4">
-            {!podeEditarClinicaPaciente && (
+            {!podeEditarClinica && (
                 <div className="bg-yellow-500/10 border border-yellow-500/40 text-yellow-200 text-xs p-2.5 rounded-lg flex items-center gap-2">
                     <Lock className="w-4 h-4 shrink-0" />
                     <span>
-                        Seu cargo possui acesso apenas de visualização nesta aba.
+                        {ocorrenciaFinalizada
+                            ? 'Ocorrência finalizada: dados da regulação e pacientes em modo somente leitura.'
+                            : 'Seu cargo possui acesso apenas de visualização nesta aba.'}
                     </span>
                 </div>
             )}
@@ -136,7 +142,7 @@ export default function AbaRegulador({
                         <input
                             type="number"
                             min={1}
-                            disabled={!podeEditarRegulador}
+                            disabled={!podeEditarReg}
                             value={editRegulador.numero_vitimas || 1}
                             onChange={(e) =>
                                 setEditRegulador({
@@ -155,7 +161,7 @@ export default function AbaRegulador({
                         <input
                             type="number"
                             min={0}
-                            disabled={!podeEditarRegulador}
+                            disabled={!podeEditarReg}
                             value={editRegulador.vitimas_meios_proprios || 0}
                             onChange={(e) =>
                                 setEditRegulador({
@@ -174,7 +180,7 @@ export default function AbaRegulador({
                         <input
                             type="number"
                             min={0}
-                            disabled={!podeEditarRegulador}
+                            disabled={!podeEditarReg}
                             value={editRegulador.vitimas_terceiros || 0}
                             onChange={(e) =>
                                 setEditRegulador({
@@ -193,7 +199,7 @@ export default function AbaRegulador({
                         <input
                             type="number"
                             min={0}
-                            disabled={!podeEditarRegulador}
+                            disabled={!podeEditarReg}
                             value={editRegulador.vitimas_obito_local || 0}
                             onChange={(e) =>
                                 setEditRegulador({
@@ -216,7 +222,7 @@ export default function AbaRegulador({
                         vitimas_obito_local: editRegulador.vitimas_obito_local,
                     },
                     empenhosDaOcorrencia,
-                    { permitirEditarVtr: podeEditarRegulador }
+                    { permitirEditarVtr: podeEditarReg }
                 )}
             </div>
 
@@ -313,8 +319,9 @@ export default function AbaRegulador({
                                 <button
                                     key={prio.id}
                                     type="button"
-                                    disabled={!podeEditarRegulador || salvandoSecao}
+                                    disabled={!podeEditarReg || salvandoSecao}
                                     onClick={() => {
+                                        if (!podeEditarReg) return
                                         setEditRegulador((prev) =>
                                             prev ? { ...prev, prioridade: prio.id } : prev
                                         )
@@ -338,7 +345,7 @@ export default function AbaRegulador({
                             </span>
                             <button
                                 type="button"
-                                disabled={!podeEditarRegulador}
+                                disabled={!podeEditarReg}
                                 onClick={() =>
                                     setEditRegulador({
                                         ...editRegulador,
@@ -359,8 +366,8 @@ export default function AbaRegulador({
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                             <button
                                 type="button"
-                                disabled={!podeEditarRegulador || salvandoSecao}
-                                onClick={() => handleAlternarApoioImediato?.('POLICIA')}
+                                disabled={!podeEditarReg || salvandoSecao}
+                                onClick={() => podeEditarReg && handleAlternarApoioImediato?.('POLICIA')}
                                 className={`px-3 py-2 rounded-lg text-[11px] font-extrabold uppercase border flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 transition-colors ${apoioPoliciaAtivo
                                     ? 'bg-amber-600 text-white border-amber-300'
                                     : 'bg-qth-card text-amber-200 border-amber-500/50 hover:border-amber-400'
@@ -372,8 +379,8 @@ export default function AbaRegulador({
 
                             <button
                                 type="button"
-                                disabled={!podeEditarRegulador || salvandoSecao}
-                                onClick={() => handleAlternarApoioImediato?.('COBOM_RESGATE')}
+                                disabled={!podeEditarReg || salvandoSecao}
+                                onClick={() => podeEditarReg && handleAlternarApoioImediato?.('COBOM_RESGATE')}
                                 className={`px-3 py-2 rounded-lg text-[11px] font-extrabold uppercase border flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 transition-colors ${apoioCobomAtivo
                                     ? 'bg-qth-red text-white border-red-300'
                                     : 'bg-qth-card text-red-200 border-red-500/50 hover:border-red-400'
@@ -392,7 +399,7 @@ export default function AbaRegulador({
                     </label>
                     <textarea
                         rows={3}
-                        disabled={!podeEditarRegulador}
+                        disabled={!podeEditarReg}
                         value={editRegulador.quadro_clinico || ''}
                         onChange={(e) => {
                             setEditRegulador({
@@ -412,7 +419,7 @@ export default function AbaRegulador({
                     </label>
                     <textarea
                         rows={2}
-                        disabled={!podeEditarRegulador}
+                        disabled={!podeEditarReg}
                         value={editRegulador.conduta_regulacao || ''}
                         onChange={(e) =>
                             setEditRegulador({
@@ -431,7 +438,7 @@ export default function AbaRegulador({
                                 Destino da Transferência (Definido pela Regulação para Rota do Condutor)
                             </p>
                             <span className="text-[10px] text-slate-400">
-                                * Campos obrigatórios para geração de rota
+                                Campos obrigatórios para geração de rota
                             </span>
                         </div>
 
@@ -442,7 +449,7 @@ export default function AbaRegulador({
                                 </label>
                                 <input
                                     type="text"
-                                    disabled={!podeEditarRegulador}
+                                    disabled={!podeEditarReg}
                                     placeholder="EX: HOSPITAL REGIONAL / UPA / SANTA CASA"
                                     value={editRegulador.destino_instituicao || ''}
                                     onChange={(e) =>
@@ -459,7 +466,7 @@ export default function AbaRegulador({
                                 label="UF *"
                                 opcoes={listaEstadosDestino}
                                 valor={editRegulador.destino_uf || ''}
-                                disabled={!podeEditarRegulador}
+                                disabled={!podeEditarReg}
                                 placeholder="UF..."
                                 onChange={(val) =>
                                     setEditRegulador({
@@ -474,7 +481,7 @@ export default function AbaRegulador({
                                 label="Cidade / Município *"
                                 opcoes={listaCidadesDestino}
                                 valor={editRegulador.destino_cidade || ''}
-                                disabled={!podeEditarRegulador}
+                                disabled={!podeEditarReg}
                                 permiteTextoLivre={true}
                                 placeholder="MUNICÍPIO DESTINO"
                                 onChange={(val) =>
@@ -506,7 +513,7 @@ export default function AbaRegulador({
                     </span>
                 </div>
 
-                {podeEditarClinicaPaciente && (
+                {podeEditarClinica && (
                     <div className="bg-qth-card/90 border border-slate-700 rounded-lg p-2.5 space-y-2.5">
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2">
                             <input
@@ -643,7 +650,7 @@ export default function AbaRegulador({
                                         {pac.recurso_indicado ? ` • RECURSO: ${pac.recurso_indicado}` : ''}
                                     </span>
 
-                                    {podeEditarClinicaPaciente && (
+                                    {podeEditarClinica && (
                                         <button
                                             type="button"
                                             disabled={salvandoSecao}
@@ -659,7 +666,7 @@ export default function AbaRegulador({
                                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2">
                                     <input
                                         type="text"
-                                        disabled={!podeEditarClinicaPaciente}
+                                        disabled={!podeEditarClinica}
                                         placeholder="NOME / IDENTIFICAÇÃO"
                                         value={pac.nome || ''}
                                         onChange={(e) =>
@@ -671,7 +678,7 @@ export default function AbaRegulador({
                                     />
                                     <input
                                         type="text"
-                                        disabled={!podeEditarClinicaPaciente}
+                                        disabled={!podeEditarClinica}
                                         placeholder="IDADE"
                                         value={pac.idade || ''}
                                         onChange={(e) =>
@@ -685,14 +692,14 @@ export default function AbaRegulador({
                                         opcoes={CORES_START.map((c) => c.id)}
                                         valor={pac.cor_start || ''}
                                         placeholder="COR START..."
-                                        disabled={!podeEditarClinicaPaciente}
+                                        disabled={!podeEditarClinica}
                                         onChange={(val) =>
                                             handleAtualizarPacienteCenaLocal(pac.id, { cor_start: val })
                                         }
                                     />
                                     <input
                                         type="text"
-                                        disabled={!podeEditarClinicaPaciente}
+                                        disabled={!podeEditarClinica}
                                         placeholder="HIPÓTESE DIAGNÓSTICA"
                                         value={pac.hipotese_diagnostica || ''}
                                         onChange={(e) =>
@@ -706,7 +713,7 @@ export default function AbaRegulador({
                                         opcoes={RECURSOS_INDICADOS}
                                         valor={pac.recurso_indicado || ''}
                                         placeholder="RECURSO..."
-                                        disabled={!podeEditarClinicaPaciente}
+                                        disabled={!podeEditarClinica}
                                         permiteTextoLivre={true}
                                         onChange={(val) =>
                                             handleAtualizarPacienteCenaLocal(pac.id, {
@@ -719,7 +726,7 @@ export default function AbaRegulador({
                                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
                                     <input
                                         type="text"
-                                        disabled={!podeEditarClinicaPaciente}
+                                        disabled={!podeEditarClinica}
                                         placeholder="DESTINO / UNIDADE"
                                         value={pac.destino || ''}
                                         onChange={(e) =>
@@ -731,7 +738,7 @@ export default function AbaRegulador({
                                     />
                                     <input
                                         type="text"
-                                        disabled={!podeEditarClinicaPaciente}
+                                        disabled={!podeEditarClinica}
                                         placeholder="Detalhamento / pré-triagem desta vítima..."
                                         value={pac.detalhamento || pac.quadro_clinico || ''}
                                         onChange={(e) =>
@@ -751,15 +758,16 @@ export default function AbaRegulador({
 
             <BlocoRecursosRegulador
                 recursosSolicitados={editRegulador.recursos_solicitados || []}
-                onChange={(novaLista) =>
+                onChange={(novaLista) => {
+                    if (!podeEditarReg) return
                     setEditRegulador({
                         ...editRegulador,
                         recursos_solicitados: novaLista,
                     })
-                }
-                onEnviarImediato={handleEnviarRecursosImediato}
+                }}
+                onEnviarImediato={podeEditarReg ? handleEnviarRecursosImediato : undefined}
                 pacientesDisponiveis={pacientesDisponiveisRegulador}
-                disabled={!podeEditarRegulador}
+                disabled={!podeEditarReg}
             />
 
             {/* Prontuários e Evoluções por VTR e por Paciente */}
@@ -808,7 +816,7 @@ export default function AbaRegulador({
                                             </span>
                                         </div>
 
-                                        {podeEditarClinicaPaciente && (
+                                        {podeEditarClinica && (
                                             <div className="bg-qth-bg/70 border border-slate-700/80 rounded-lg p-2.5 space-y-2">
                                                 <p className="text-[10px] font-extrabold text-sky-300 uppercase flex items-center gap-1">
                                                     <UserPlus className="w-3.5 h-3.5" />
@@ -926,7 +934,7 @@ export default function AbaRegulador({
                                                                     PACIENTE #{idxPac + 1} • {pac.nome}
                                                                 </span>
 
-                                                                {podeEditarClinicaPaciente && (
+                                                                {podeEditarClinica && (
                                                                     <button
                                                                         type="button"
                                                                         onClick={() => handleRemoverPacienteNaVtr(emp, pac.id)}
@@ -941,7 +949,7 @@ export default function AbaRegulador({
                                                             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
                                                                 <input
                                                                     type="text"
-                                                                    disabled={!podeEditarClinicaPaciente}
+                                                                    disabled={!podeEditarClinica}
                                                                     placeholder="NOME / IDENTIFICAÇÃO"
                                                                     value={pac.nome}
                                                                     onChange={(e) =>
@@ -953,7 +961,7 @@ export default function AbaRegulador({
                                                                 />
                                                                 <input
                                                                     type="text"
-                                                                    disabled={!podeEditarClinicaPaciente}
+                                                                    disabled={!podeEditarClinica}
                                                                     placeholder="IDADE"
                                                                     value={pac.idade}
                                                                     onChange={(e) =>
@@ -969,7 +977,7 @@ export default function AbaRegulador({
                                                                     opcoes={CORES_START.map((c) => c.id)}
                                                                     valor={pac.cor_start}
                                                                     placeholder="COR START..."
-                                                                    disabled={!podeEditarClinicaPaciente}
+                                                                    disabled={!podeEditarClinica}
                                                                     onChange={(val) =>
                                                                         handleAtualizarCampoPacienteLocal(emp, pac.id, {
                                                                             cor_start: val,
@@ -978,7 +986,7 @@ export default function AbaRegulador({
                                                                 />
                                                                 <input
                                                                     type="text"
-                                                                    disabled={!podeEditarClinicaPaciente}
+                                                                    disabled={!podeEditarClinica}
                                                                     placeholder="DESTINO / HOSPITAL"
                                                                     value={pac.destino}
                                                                     onChange={(e) =>
@@ -992,7 +1000,7 @@ export default function AbaRegulador({
 
                                                             <textarea
                                                                 rows={2}
-                                                                disabled={!podeEditarClinicaPaciente}
+                                                                disabled={!podeEditarClinica}
                                                                 placeholder="Quadro clínico individual deste paciente..."
                                                                 value={pac.quadro_clinico || ''}
                                                                 onChange={(e) =>
@@ -1003,7 +1011,7 @@ export default function AbaRegulador({
                                                                 className="w-full bg-qth-card border border-slate-600 rounded p-2 text-xs text-white disabled:opacity-60"
                                                             />
 
-                                                            {podeEditarClinicaPaciente && (
+                                                            {podeEditarClinica && (
                                                                 <div className="flex flex-col sm:flex-row gap-2">
                                                                     <input
                                                                         type="text"
@@ -1062,7 +1070,7 @@ export default function AbaRegulador({
                 )}
             </div>
 
-            {podeEditarRegulador && (
+            {podeEditarReg && (
                 <div className="flex justify-end">
                     <button
                         type="button"
@@ -1076,7 +1084,7 @@ export default function AbaRegulador({
                 </div>
             )}
 
-            {podeEditarRegulador && (
+            {podeEditarReg && (
                 <form
                     onSubmit={handleAdicionarEvolucao}
                     className="bg-qth-bg/70 border border-slate-700 rounded-xl p-3 space-y-2.5"
