@@ -44,21 +44,34 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
   const [filtroPrioridade, setFiltroPrioridade] = useState('TODOS')
   const [filtroMunicipio, setFiltroMunicipio] = useState('TODOS')
   const [filtroViatura, setFiltroViatura] = useState('TODOS')
-  const [filtroInstituicao, setFiltroInstituicao] = useState('TODOS')
+  const [filtroInstituicao, setFiltroInstituicao] = useState(auditor.instituicaoId || 'TODOS')
   const [filtroOrigem, setFiltroOrigem] = useState('TODOS')
   const [filtroMarcador, setFiltroMarcador] = useState('TODOS')
   const [dataInicio, setDataInicio] = useState('')
   const [dataFim, setDataFim] = useState('')
 
+  useEffect(() => {
+    setFiltroInstituicao(auditor.instituicaoId || 'TODOS')
+  }, [auditor.instituicaoId])
+
   async function atualizarConsulta() {
     setCarregando(true)
     setErro('')
     try {
-      const dados = await carregarDadosAuditoriaSomenteLeitura({ limiteOcorrencias: 300 })
+      const dados = await carregarDadosAuditoriaSomenteLeitura({
+        limiteOcorrencias: 300,
+        instituicaoId: auditor.instituicaoId,
+        cargo: auditor.cargo,
+      })
       setOcorrencias(dados.ocorrencias || [])
       setInstituicoes(dados.instituicoes || [])
-      if (!ocorrenciaSelecionadaId && dados.ocorrencias?.length > 0) {
+      if (
+        dados.ocorrencias?.length > 0 &&
+        (!ocorrenciaSelecionadaId || !dados.ocorrencias.some((o) => o.id === ocorrenciaSelecionadaId))
+      ) {
         setOcorrenciaSelecionadaId(dados.ocorrencias[0].id)
+      } else if (!dados.ocorrencias?.length) {
+        setOcorrenciaSelecionadaId(null)
       }
     } catch (e) {
       setErro(e?.message || 'Falha ao carregar dados de auditoria.')
@@ -69,7 +82,7 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
 
   useEffect(() => {
     atualizarConsulta()
-  }, [])
+  }, [auditor.instituicaoId, auditor.cargo])
 
   const opcoesMunicipio = useMemo(() => {
     return Array.from(
@@ -93,6 +106,7 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
     const termo = buscaTexto.trim().toUpperCase()
     const tsIni = dataInicio ? new Date(`${dataInicio}T00:00:00`).getTime() : null
     const tsFim = dataFim ? new Date(`${dataFim}T23:59:59`).getTime() : null
+    const instEfetiva = auditor.instituicaoId || filtroInstituicao
 
     return ocorrencias.filter((oc) => {
       if (filtroStatus !== 'TODOS' && String(oc.status_ocorrencia || '').toUpperCase() !== filtroStatus) {
@@ -107,7 +121,7 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
       if (filtroViatura !== 'TODOS' && !(oc.prefixosConsolidados || []).includes(filtroViatura)) {
         return false
       }
-      if (filtroInstituicao !== 'TODOS' && oc.instituicao_id !== filtroInstituicao) {
+      if (instEfetiva !== 'TODOS' && oc.instituicao_id !== instEfetiva) {
         return false
       }
       if (filtroOrigem !== 'TODOS' && !(oc.origensEventos || []).includes(filtroOrigem)) {
@@ -145,6 +159,7 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
     })
   }, [
     ocorrencias,
+    auditor.instituicaoId,
     buscaTexto,
     filtroStatus,
     filtroPrioridade,
@@ -173,16 +188,24 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
     if (filtroPrioridade !== 'TODOS') partes.push(`Prioridade=${filtroPrioridade}`)
     if (filtroMunicipio !== 'TODOS') partes.push(`Município=${filtroMunicipio}`)
     if (filtroViatura !== 'TODOS') partes.push(`Viatura=${filtroViatura}`)
+    const instEfetiva = auditor.instituicaoId || filtroInstituicao
+    if (instEfetiva !== 'TODOS') {
+      const instObj = instituicoes.find((i) => i.id === instEfetiva)
+      partes.push(`Instituição=${instObj?.sigla || instObj?.nome || instEfetiva}`)
+    }
     if (filtroOrigem !== 'TODOS') partes.push(`Origem=${filtroOrigem}`)
     if (filtroMarcador !== 'TODOS') partes.push(`Marcador=${filtroMarcador}`)
     if (dataInicio || dataFim) partes.push(`Período=${dataInicio || 'início'} a ${dataFim || 'hoje'}`)
     return partes.join(' | ') || 'TODAS AS OCORRÊNCIAS'
   }, [
+    auditor.instituicaoId,
+    instituicoes,
     buscaTexto,
     filtroStatus,
     filtroPrioridade,
     filtroMunicipio,
     filtroViatura,
+    filtroInstituicao,
     filtroOrigem,
     filtroMarcador,
     dataInicio,
@@ -394,11 +417,12 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
           </select>
 
           <select
-            value={filtroInstituicao}
+            value={auditor.instituicaoId || filtroInstituicao}
+            disabled={Boolean(auditor.instituicaoId)}
             onChange={(e) => setFiltroInstituicao(e.target.value)}
-            className="bg-qth-bg border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white"
+            className="bg-qth-bg border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white disabled:opacity-75"
           >
-            <option value="TODOS">INSTITUIÇÃO: TODAS</option>
+            {!auditor.instituicaoId && <option value="TODOS">INSTITUIÇÃO: TODAS</option>}
             {instituicoes.map((inst) => (
               <option key={inst.id} value={inst.id}>
                 {inst.sigla || inst.nome}

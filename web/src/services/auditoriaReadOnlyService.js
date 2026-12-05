@@ -262,78 +262,167 @@ export function montarLinhaDoTempoOcorrencia({
   return eventos.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime())
 }
 
-export async function carregarDadosAuditoriaSomenteLeitura({ limiteOcorrencias = 300 } = {}) {
-  const [
-    ocRes,
-    empRes,
-    evoRes,
-    remRes,
-    vtrRes,
-    instRes,
-    logsRes,
-    auditRes,
-  ] = await Promise.all([
-    supabase
-      .from('ocorrencias')
-      .select('*')
-      .order('criado_em', { ascending: false })
-      .limit(limiteOcorrencias),
-    supabase
-      .from('ocorrencia_viaturas')
-      .select('*')
-      .order('criado_em', { ascending: false })
-      .limit(1000),
-    supabase
-      .from('ocorrencia_evolucoes')
-      .select('*')
-      .order('criado_em', { ascending: true })
-      .limit(1500),
-    supabase
-      .from('viatura_remanejamentos')
-      .select('*')
-      .order('solicitado_em', { ascending: false })
-      .limit(500),
-    supabase
-      .from('viaturas')
-      .select('id, prefixo, tipo, base_cidade, base_uf, status, instituicao_id, possui_app, app_logado, ultimo_ping_em')
-      .order('prefixo', { ascending: true }),
-    supabase
-      .from('instituicoes')
-      .select('id, nome, sigla, uf, municipio, ativa'),
-    supabase
-      .from('logs_auditoria')
-      .select('*')
-      .order('criado_em', { ascending: false })
-      .limit(1500),
-    supabase
-      .from('audit_logs')
-      .select('*')
-      .order('criado_em', { ascending: false })
-      .limit(1000),
-  ])
+export async function carregarDadosAuditoriaSomenteLeitura({
+  limiteOcorrencias = 300,
+  instituicaoId = null,
+  cargo = '',
+} = {}) {
+  const cargoUpper = String(cargo || '').trim().toUpperCase()
+  const instIdLimpo = instituicaoId ? String(instituicaoId).trim() : null
+  const isGestorGlobal = !instIdLimpo && cargoUpper === 'GESTOR'
 
-  const primeiroErro =
-    ocRes.error ||
-    empRes.error ||
-    evoRes.error ||
-    remRes.error ||
-    vtrRes.error ||
-    instRes.error ||
-    logsRes.error ||
-    auditRes.error
+  if (!instIdLimpo && !isGestorGlobal) {
+    return {
+      ocorrencias: [],
+      viaturas: [],
+      instituicoes: [],
+      logsAuditoria: [],
+      auditLogs: [],
+    }
+  }
 
-  if (primeiroErro) {
-    throw new Error(primeiroErro.message || 'Erro ao consultar dados de auditoria.')
+  let queryOc = supabase
+    .from('ocorrencias')
+    .select('*')
+    .order('criado_em', { ascending: false })
+    .limit(limiteOcorrencias)
+
+  let queryVtr = supabase
+    .from('viaturas')
+    .select('id, prefixo, tipo, base_cidade, base_uf, status, instituicao_id, possui_app, app_logado, ultimo_ping_em')
+    .order('prefixo', { ascending: true })
+
+  let queryInst = supabase
+    .from('instituicoes')
+    .select('id, nome, sigla, uf, municipio, ativa')
+
+  if (instIdLimpo) {
+    queryOc = queryOc.eq('instituicao_id', instIdLimpo)
+    queryVtr = queryVtr.eq('instituicao_id', instIdLimpo)
+    queryInst = queryInst.eq('id', instIdLimpo)
+  }
+
+  const [ocRes, vtrRes, instRes] = await Promise.all([queryOc, queryVtr, queryInst])
+
+  const erroBase = ocRes.error || vtrRes.error || instRes.error
+  if (erroBase) {
+    throw new Error(erroBase.message || 'Erro ao consultar dados base de auditoria.')
   }
 
   const ocorrencias = ocRes.data || []
-  const empenhos = empRes.data || []
-  const evolucoes = evoRes.data || []
-  const remanejamentos = remRes.data || []
   const viaturas = vtrRes.data || []
   const instituicoes = instRes.data || []
-  const logsAuditoria = logsRes.data || []
-  const auditLogs = auditRes.data || []
+  const idsOcorrencias = ocorrencias.map((o) => o.id).filter(Boolean)
+  const idsOcorrenciasStr = idsOcorrencias.map((id) => String(id))
+
+  let empenhos = []
+  let evolucoes = []
+  let remanejamentos = []
+  let logsAuditoria = []
+  let auditLogs = []
+
+  if (instIdLimpo) {
+    if (idsOcorrencias.length > 0) {
+      const filtroRem = idsOcorrencias
+        .map((id) => `ocorrencia_origem_id.eq.${id},ocorrencia_destino_id.eq.${id}`)
+        .join(',')
+
+      const [empRes, evoRes, remRes, logsRes, auditRes] = await Promise.all([
+        supabase
+          .from('ocorrencia_viaturas')
+          .select('*')
+          .in('ocorrencia_id', idsOcorrencias)
+          .order('criado_em', { ascending: false })
+          .limit(1000),
+        supabase
+          .from('ocorrencia_evolucoes')
+          .select('*')
+          .in('ocorrencia_id', idsOcorrencias)
+          .order('criado_em', { ascending: true })
+          .limit(1500),
+        supabase
+          .from('viatura_remanejamentos')
+          .select('*')
+          .or(filtroRem)
+          .order('solicitado_em', { ascending: false })
+          .limit(500),
+        supabase
+          .from('logs_auditoria')
+          .select('*')
+          .in('registro_id', idsOcorrenciasStr)
+          .order('criado_em', { ascending: false })
+          .limit(1500),
+        supabase
+          .from('audit_logs')
+          .select('*')
+          .in('registro_id', idsOcorrenciasStr)
+          .order('criado_em', { ascending: false })
+          .limit(1000),
+      ])
+
+      const erroDetalhes =
+        empRes.error ||
+        evoRes.error ||
+        remRes.error ||
+        logsRes.error ||
+        auditRes.error
+
+      if (erroDetalhes) {
+        throw new Error(erroDetalhes.message || 'Erro ao consultar detalhes de auditoria.')
+      }
+
+      empenhos = empRes.data || []
+      evolucoes = evoRes.data || []
+      remanejamentos = remRes.data || []
+      logsAuditoria = logsRes.data || []
+      auditLogs = auditRes.data || []
+    }
+  } else {
+    const [empRes, evoRes, remRes, logsRes, auditRes] = await Promise.all([
+      supabase
+        .from('ocorrencia_viaturas')
+        .select('*')
+        .order('criado_em', { ascending: false })
+        .limit(1000),
+      supabase
+        .from('ocorrencia_evolucoes')
+        .select('*')
+        .order('criado_em', { ascending: true })
+        .limit(1500),
+      supabase
+        .from('viatura_remanejamentos')
+        .select('*')
+        .order('solicitado_em', { ascending: false })
+        .limit(500),
+      supabase
+        .from('logs_auditoria')
+        .select('*')
+        .order('criado_em', { ascending: false })
+        .limit(1500),
+      supabase
+        .from('audit_logs')
+        .select('*')
+        .order('criado_em', { ascending: false })
+        .limit(1000),
+    ])
+
+    const erroDetalhes =
+      empRes.error ||
+      evoRes.error ||
+      remRes.error ||
+      logsRes.error ||
+      auditRes.error
+
+    if (erroDetalhes) {
+      throw new Error(erroDetalhes.message || 'Erro ao consultar dados de auditoria.')
+    }
+
+    empenhos = empRes.data || []
+    evolucoes = evoRes.data || []
+    remanejamentos = remRes.data || []
+    logsAuditoria = logsRes.data || []
+    auditLogs = auditRes.data || []
+  }
 
   const mapaInstituicoes = new Map(instituicoes.map((i) => [i.id, i]))
   const mapaViaturas = new Map(viaturas.map((v) => [v.id, v]))
