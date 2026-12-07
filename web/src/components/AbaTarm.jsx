@@ -1,6 +1,7 @@
+import { useState, useEffect } from 'react'
 import { Lock, Save } from 'lucide-react'
 import SelectPesquisavel from './SelectPesquisavel'
-import BlocoLocalizacaoRapida from './BlocoLocalizacaoRapida'
+import BlocoLocalizacaoRapida, { BotaoGerarCoordenadasEndereco } from './BlocoLocalizacaoRapida'
 import {
     PRIORIDADES,
     NATUREZAS_ATENDIMENTO,
@@ -25,6 +26,11 @@ export default function AbaTarm({
     handleAlterarPrioridadeImediata,
 }) {
     const podeEditar = Boolean(podeCriarOuEditarTarm) && !ocorrenciaFinalizada
+    const [avisoGeoEndereco, setAvisoGeoEndereco] = useState('')
+
+    useEffect(() => {
+        setAvisoGeoEndereco('')
+    }, [ocorrenciaSelecionada?.id, editTarm?.tipo_via, editTarm?.tipo_atendimento])
 
     function aoClicarPrioridade(prioId) {
         if (!podeEditar) return
@@ -194,13 +200,6 @@ export default function AbaTarm({
                         ))}
                     </div>
 
-                    <BlocoLocalizacaoRapida
-                        dados={editTarm}
-                        setDados={setEditTarm}
-                        desabilitado={!podeEditar}
-                        resetKey={ocorrenciaSelecionada?.id || ''}
-                    />
-
                     {editTarm.tipo_via === 'Urbana' ? (
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                             <input
@@ -364,9 +363,30 @@ export default function AbaTarm({
                             />
                         </div>
                     )}
+
+                    <BotaoGerarCoordenadasEndereco
+                        dados={editTarm}
+                        setDados={setEditTarm}
+                        desabilitado={!podeEditar}
+                        fullWidth={true}
+                        onResultado={setAvisoGeoEndereco}
+                    />
+
+                    {avisoGeoEndereco && (
+                        <p className="text-[11px] text-emerald-200 bg-emerald-950/45 border border-emerald-500/40 px-2.5 py-1.5 rounded-lg">
+                            {avisoGeoEndereco}
+                        </p>
+                    )}
+
+                    <BlocoLocalizacaoRapida
+                        dados={editTarm}
+                        setDados={setEditTarm}
+                        desabilitado={!podeEditar}
+                        resetKey={ocorrenciaSelecionada?.id || ''}
+                    />
                 </div>
             ) : (
-                <div className="bg-qth-bg/70 border border-slate-700/70 rounded-xl p-3 space-y-2">
+                <div className="bg-qth-bg/70 border border-slate-700/70 rounded-xl p-3 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="text-[11px] font-bold text-qth-orange uppercase">
                             Origem da Transferência
@@ -454,6 +474,27 @@ export default function AbaTarm({
                             }
                         />
                     </div>
+
+                    <BotaoGerarCoordenadasEndereco
+                        dados={editTarm}
+                        setDados={setEditTarm}
+                        desabilitado={!podeEditar}
+                        fullWidth={true}
+                        onResultado={setAvisoGeoEndereco}
+                    />
+
+                    {avisoGeoEndereco && (
+                        <p className="text-[11px] text-emerald-200 bg-emerald-950/45 border border-emerald-500/40 px-2.5 py-1.5 rounded-lg">
+                            {avisoGeoEndereco}
+                        </p>
+                    )}
+
+                    <BlocoLocalizacaoRapida
+                        dados={editTarm}
+                        setDados={setEditTarm}
+                        desabilitado={!podeEditar}
+                        resetKey={`${ocorrenciaSelecionada?.id || ''}-transf`}
+                    />
                 </div>
             )}
 

@@ -4,10 +4,22 @@ import Login from './components/Login'
 import PrimeiroAcesso from './components/PrimeiroAcesso'
 import GuardaAuditoria from './components/GuardaAuditoria'
 import PaginaErro from './pages/PaginaErro'
-import { Building2, ClipboardCheck, LogOut, Radio, Settings, Truck, User } from 'lucide-react'
+import {
+  Building,
+  Building2,
+  ClipboardCheck,
+  LogOut,
+  MapPin,
+  Radio,
+  Settings,
+  Truck,
+  User,
+} from 'lucide-react'
 
 const PainelCentral = lazy(() => import('./components/PainelCentral'))
 const PainelFrota = lazy(() => import('./components/PainelFrota'))
+const PainelBases = lazy(() => import('./components/PainelBases'))
+const PainelRegionaisSaude = lazy(() => import('./components/PainelRegionaisSaude'))
 const PainelGestor = lazy(() => import('./components/PainelGestor'))
 const PainelInstituicoes = lazy(() => import('./components/PainelInstituicoes'))
 const PainelPerfil = lazy(() => import('./components/PainelPerfil'))
@@ -289,6 +301,7 @@ export default function App() {
 
   const isGestorOuCoord = cargo === 'GESTOR' || cargo === 'COORDENADOR'
   const podeAcessarFrota = isGestorOuCoord || cargo === 'RADIO OPERADOR'
+  const podeAcessarBases = isGestorOuCoord || isMaster
 
   return (
     <div className="min-h-screen bg-qth-bg text-white flex flex-col">
@@ -331,6 +344,23 @@ export default function App() {
               </button>
             )}
 
+            {podeAcessarBases && (
+              <button
+                onClick={() => {
+                  voltarParaPainelCentral()
+                  setAbaAtiva('BASES')
+                }}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  !rotaAuditoria && abaAtiva === 'BASES'
+                    ? 'bg-qth-orange text-white'
+                    : 'text-slate-300 hover:bg-slate-700/60'
+                }`}
+              >
+                <Building className="w-3.5 h-3.5" />
+                <span>BASES</span>
+              </button>
+            )}
+
             {isGestorOuCoord && (
               <button
                 onClick={() => {
@@ -359,6 +389,23 @@ export default function App() {
               >
                 <ClipboardCheck className="w-3.5 h-3.5" />
                 <span>AUDITORIA</span>
+              </button>
+            )}
+
+            {isMaster && (
+              <button
+                onClick={() => {
+                  voltarParaPainelCentral()
+                  setAbaAtiva('REGIONAIS')
+                }}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  !rotaAuditoria && abaAtiva === 'REGIONAIS'
+                    ? 'bg-qth-orange text-white'
+                    : 'text-slate-300 hover:bg-slate-700/60'
+                }`}
+              >
+                <MapPin className="w-3.5 h-3.5" />
+                <span>REGIONAIS</span>
               </button>
             )}
 
@@ -437,9 +484,21 @@ export default function App() {
                 </div>
               )}
 
+              {abasVisitadas.BASES && podeAcessarBases && (
+                <div className={abaAtiva === 'BASES' ? 'block' : 'hidden'}>
+                  <PainelBases perfil={perfil} />
+                </div>
+              )}
+
               {abasVisitadas.GESTOR && isGestorOuCoord && (
                 <div className={abaAtiva === 'GESTOR' ? 'block' : 'hidden'}>
                   <PainelGestor perfilLogado={perfil} />
+                </div>
+              )}
+
+              {abasVisitadas.REGIONAIS && isMaster && (
+                <div className={abaAtiva === 'REGIONAIS' ? 'block' : 'hidden'}>
+                  <PainelRegionaisSaude perfil={perfil} />
                 </div>
               )}
 

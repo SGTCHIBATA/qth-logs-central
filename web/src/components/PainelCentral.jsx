@@ -114,6 +114,7 @@ export default function PainelCentral({ perfil }) {
     const [empenhos, setEmpenhos] = useState([])
     const [evolucoes, setEvolucoes] = useState([])
     const [viaturas, setViaturas] = useState([])
+    const [bases, setBases] = useState([])
     const [remanejamentos, setRemanejamentos] = useState([])
     const [plantoesAtivos, setPlantoesAtivos] = useState([])
     const [instituicoes, setInstituicoes] = useState([])
@@ -284,6 +285,9 @@ export default function PainelCentral({ perfil }) {
             .on('postgres_changes', { event: '*', schema: 'public', table: 'viaturas' }, () =>
                 carregarTudo({ silencioso: true })
             )
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'bases_operacionais' }, () =>
+                carregarTudo({ silencioso: true })
+            )
             .on('postgres_changes', { event: '*', schema: 'public', table: 'viatura_remanejamentos' }, () =>
                 carregarTudo({ silencioso: true })
             )
@@ -306,8 +310,12 @@ export default function PainelCentral({ perfil }) {
         let queryEmp = supabase.from('ocorrencia_viaturas').select('*').order('criado_em', { ascending: true })
         let queryVtr = supabase
             .from('viaturas')
-            .select('id, prefixo, tipo, cidade, base_cidade, estado, status, km_atual, instituicao_id, possui_app, app_logado, ultimo_ping_em')
+            .select('id, prefixo, tipo, base_id, cidade, base_cidade, estado, status, km_atual, instituicao_id, possui_app, app_logado, ultimo_ping_em')
             .order('prefixo', { ascending: true })
+        let queryBases = supabase
+            .from('bases_operacionais')
+            .select('id, nome, cidade, uf, latitude, longitude, instituicao_id, ativa')
+            .order('nome', { ascending: true })
         let queryRem = supabase
             .from('viatura_remanejamentos')
             .select('*')
@@ -322,6 +330,7 @@ export default function PainelCentral({ perfil }) {
             queryOc = queryOc.eq('instituicao_id', instituicaoId)
             queryEmp = queryEmp.eq('instituicao_id', instituicaoId)
             queryVtr = queryVtr.eq('instituicao_id', instituicaoId)
+            queryBases = queryBases.eq('instituicao_id', instituicaoId)
             queryRem = queryRem.eq('instituicao_id', instituicaoId)
             queryPl = queryPl.eq('instituicao_id', instituicaoId)
         }
@@ -331,6 +340,7 @@ export default function PainelCentral({ perfil }) {
             { data: dataEmp },
             { data: dataEvo },
             { data: dataVtr },
+            { data: dataBases },
             { data: dataRem },
             { data: dataPl },
             { data: dataInst },
@@ -339,6 +349,7 @@ export default function PainelCentral({ perfil }) {
             queryEmp,
             supabase.from('ocorrencia_evolucoes').select('*').order('criado_em', { ascending: false }),
             queryVtr,
+            queryBases,
             queryRem,
             queryPl,
             isMaster
@@ -394,6 +405,7 @@ export default function PainelCentral({ perfil }) {
         }
         if (dataEvo) setEvolucoes(dataEvo)
         if (dataVtr) setViaturas(dataVtr)
+        if (dataBases) setBases(dataBases)
         if (dataRem) setRemanejamentos(dataRem)
         if (dataPl) setPlantoesAtivos(dataPl)
         if (dataInst) setInstituicoes(dataInst)
@@ -2651,6 +2663,7 @@ export default function PainelCentral({ perfil }) {
                 ocorrencias={ocorrencias}
                 evolucoesDaOcorrencia={evolucoesDaOcorrencia}
                 viaturas={viaturas}
+                bases={bases}
                 remanejamentos={remanejamentos}
                 plantoesAtivos={plantoesAtivos}
                 mapaInstituicoes={mapaInstituicoes}

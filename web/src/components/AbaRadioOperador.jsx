@@ -24,6 +24,8 @@ import {
     construirUrlRota,
     obterGrupoDisponibilidadeVtr,
     obterEstiloRecursoMiniPainel,
+    extrairCoordsOcorrenciaSegura,
+    ordenarRecursosRecomendados,
 } from '../utils/painelCentralHelpers'
 
 const STATUS_SEM_LIXEIRA_APOS_SAUDE = new Set([
@@ -78,6 +80,7 @@ export default function AbaRadioOperador({
     todosEmpenhos = [],
     ocorrencias = [],
     viaturas,
+    bases = [],
     mapaInstituicoes = {},
     editRadio,
     setEditRadio,
@@ -105,6 +108,19 @@ export default function AbaRadioOperador({
     const isTransferencia = naturezaOc !== 'PRIMÁRIO'
     const enderecoOc = formatarEnderecoOcorrencia(ocorrenciaSelecionada)
     const urlRotaOc = ocorrenciaFinalizada ? '' : construirUrlRota(ocorrenciaSelecionada)
+
+    const coordsOcorrencia = useMemo(
+        () => extrairCoordsOcorrenciaSegura(ocorrenciaSelecionada),
+        [ocorrenciaSelecionada]
+    )
+
+    const basesLookup = useMemo(() => {
+        const mapa = new Map()
+        for (const b of bases || []) {
+            if (b?.id) mapa.set(b.id, b)
+        }
+        return mapa
+    }, [bases])
 
     const mapaOcorrenciasPorId = useMemo(() => {
         const mapa = new Map()
@@ -289,56 +305,109 @@ export default function AbaRadioOperador({
         return todas.filter((r) => !r.atendido)
     }, [ocorrenciaSelecionada?.recursos_solicitados, normalizarRecursosSolicitados])
 
-    const recursosOrdenadosPopup = useMemo(() => {
-        if (!solicitacaoPreparando || !podeEditar) return []
-        const tipoSolicitado = (solicitacaoPreparando.recurso || '').trim().toUpperCase()
-
-        return [...(viaturas || [])]
-            .map((v) => {
-                const prefixoUpper = (v.prefixo || '').trim().toUpperCase()
-                const tipoUpper = (v.tipo || '').trim().toUpperCase()
-                const vinculo =
-                    vinculoAtivoPorViatura.get(v?.id) ||
-                    vinculoAtivoPorViatura.get(prefixoUpper) ||
-                    null
-                const empAtivo = vinculo?.empenho || null
-                const statusUpper = String(
-                    empAtivo?.status_empenho || v.status || 'DISPONIVEL'
-                )
-                    .trim()
-                    .toUpperCase()
-                const baseLotacao = (v.base_cidade || v.cidade || 'BASE NÃO INFORMADA').trim().toUpperCase()
-                const grupoDisp = obterGrupoDisponibilidadeVtr(statusUpper)
-                const mesmoTipo = Boolean(tipoSolicitado) && tipoUpper === tipoSolicitado
-                const origemTag = obterEtiquetaOrigemRecurso(v)
-                const estadoResumo = obterResumoEstadoRecurso(v, empAtivo)
-
-                let faixaPrioridade = 4
-                if (mesmoTipo && grupoDisp === 0) faixaPrioridade = 0
-                else if (mesmoTipo && grupoDisp === 1) faixaPrioridade = 1
-                else if (!mesmoTipo && grupoDisp === 0) faixaPrioridade = 2
-                else if (!mesmoTipo && grupoDisp === 1) faixaPrioridade = 3
-
+    const recomendacaoPainelLateral = useMemo(() => {
+        const baseLista = Array.isArray(recursosOrdenadosMiniPainel)
+            ? recursosOrdenadosMiniPainel
+            : (viaturas || []).map((v) => {
+                const prefixoUpper = (v.prefixo || '').toUpperCase().trim()
+                const statusUpper = (v.status || 'DISPONIVEL').toUpperCase().trim()
                 return {
                     ...v,
                     prefixoUpper,
-                    tipoUpper: tipoUpper || 'RECURSO',
                     statusUpper,
-                    baseLotacao,
-                    origemTag,
-                    estadoResumo,
-                    mesmoTipo,
-                    faixaPrioridade,
+                    grupo: obterGrupoDisponibilidadeVtr(statusUpper),
                     meta: obterEstiloRecursoMiniPainel(statusUpper),
                 }
             })
-            .sort((a, b) => {
-                if (a.faixaPrioridade !== b.faixaPrioridade) {
-                    return a.faixaPrioridade - b.faixaPrioridade
+
+        return ordenarRecursosRecomendados({
+            recursos: baseLista,
+            ocorrencia: ocorrenciaSelecionada,
+            basesLookup,
+            obterGrupoStatus: obterGrupoDisponibilidadeVtr,
+        })
+    }, [recursosOrdenadosMiniPainel, viaturas, ocorrenciaSelecionada, basesLookup])
+
+    const recursosOrdenadosPopup = useMemo(() => {
+        if (!solicitacaoPreparando || !podeEditar) return []
+        const tipoSolicitado = (solicitacaoPreparando.recurso || '').trim().toUpperCase()
+        const temCoordsOc = Boolean(coordsOcorrencia)
+
+        const preparados = (viaturas || []).map((v) => {
+            const prefixoUpper = (v.prefixo || '').trim().toUpperCase()
+            const tipoUpper = (v.tipo || '').trim().toUpperCase()
+            const vinculo =
+                vinculoAtivoPorViatura.get(v?.id) ||
+                vinculoAtivoPorViatura.get(prefixoUpper) ||
+                null
+            const empAtivo = vinculo?.empenho || null
+            const statusUpper = String(
+                empAtivo?.status_empenho || v.status || 'DISPONIVEL'
+            )
+                .trim()
+                .toUpperCase()
+            const baseLotacao = (v.base_cidade || v.cidade || 'BASE NÃO INFORMADA').trim().toUpperCase()
+            const grupoDisp = obterGrupoDisponibilidadeVtr(statusUpper)
+            const mesmoTipo = Boolean(tipoSolicitado) && tipoUpper === tipoSolicitado
+            const origemTag = obterEtiquetaOrigemRecurso(v)
+            const estadoResumo = obterResumoEstadoRecurso(v, empAtivo)
+
+            let faixaPrioridade = 4
+            if (mesmoTipo && grupoDisp === 0) faixaPrioridade = 0
+            else if (mesmoTipo && grupoDisp === 1) faixaPrioridade = 1
+            else if (!mesmoTipo && grupoDisp === 0) faixaPrioridade = 2
+            else if (!mesmoTipo && grupoDisp === 1) faixaPrioridade = 3
+
+            return {
+                ...v,
+                prefixoUpper,
+                tipoUpper: tipoUpper || 'RECURSO',
+                statusUpper,
+                baseLotacao,
+                origemTag,
+                estadoResumo,
+                mesmoTipo,
+                grupo: grupoDisp,
+                faixaPrioridade,
+                meta: obterEstiloRecursoMiniPainel(statusUpper),
+            }
+        })
+
+        const ordenadosPorProxEStatus = ordenarRecursosRecomendados({
+            recursos: preparados,
+            ocorrencia: ocorrenciaSelecionada,
+            basesLookup,
+            obterGrupoStatus: obterGrupoDisponibilidadeVtr,
+        }).recursos
+
+        return ordenadosPorProxEStatus.sort((a, b) => {
+            if (temCoordsOc) {
+                const aTemDist = typeof a.distanciaKm === 'number' && Number.isFinite(a.distanciaKm)
+                const bTemDist = typeof b.distanciaKm === 'number' && Number.isFinite(b.distanciaKm)
+                if (aTemDist && bTemDist && a.distanciaKm !== b.distanciaKm) {
+                    return a.distanciaKm - b.distanciaKm
                 }
-                return a.prefixoUpper.localeCompare(b.prefixoUpper, 'pt-BR')
-            })
-    }, [solicitacaoPreparando, podeEditar, viaturas, mapaInstituicoes, vinculoAtivoPorViatura, mapaOcorrenciasPorId, obterDraftVtr])
+                if (aTemDist && !bTemDist) return -1
+                if (!aTemDist && bTemDist) return 1
+            }
+
+            if (a.faixaPrioridade !== b.faixaPrioridade) {
+                return a.faixaPrioridade - b.faixaPrioridade
+            }
+            return a.prefixoUpper.localeCompare(b.prefixoUpper, 'pt-BR')
+        })
+    }, [
+        solicitacaoPreparando,
+        podeEditar,
+        viaturas,
+        coordsOcorrencia,
+        ocorrenciaSelecionada,
+        basesLookup,
+        mapaInstituicoes,
+        vinculoAtivoPorViatura,
+        mapaOcorrenciasPorId,
+        obterDraftVtr,
+    ])
 
     function obterInfoDirecionamentoCard(emp) {
         const dir = emp?.direcionamento_solicitacao
@@ -459,6 +528,9 @@ export default function AbaRadioOperador({
         const infoDirecionamento = [
             `RECURSO SOLICITADO: ${reqItem.quantidade}x ${recursoPedidoUpper}`,
             `VTR SELECIONADA: ${rec.prefixoUpper} (${rec.origemTag} • ${rec.baseLotacao})`,
+            typeof rec.distanciaKm === 'number' && Number.isFinite(rec.distanciaKm)
+                ? `DISTÂNCIA ESTIMADA: ${rec.distanciaKm.toFixed(1)} KM`
+                : '',
             isAlternativo ? `ENVIO PROVISÓRIO/ALTERNATIVO (PEDIDO INICIAL: ${recursoPedidoUpper})` : '',
             reqItem.paciente_nome
                 ? `PACIENTE: ${reqItem.paciente_info?.nome || reqItem.paciente_nome}`
@@ -694,7 +766,9 @@ export default function AbaRadioOperador({
                                     {solicitacaoPreparando.paciente_nome
                                         ? `PACIENTE: ${solicitacaoPreparando.paciente_info?.nome || solicitacaoPreparando.paciente_nome} • `
                                         : 'PACIENTE: SEM PACIENTE ESPECÍFICO • '}
-                                    PRIORIDADE: TIPO PEDIDO DISPONÍVEL › TIPO PEDIDO OPERACIONAL › OUTROS DISPONÍVEIS › OUTROS OPERACIONAIS
+                                    {coordsOcorrencia
+                                        ? 'PRIORIDADE: PROXIMIDADE (1º) › STATUS / TIPO (2º)'
+                                        : 'SEM COORDENADAS NA OCORRÊNCIA — FALLBACK POR STATUS / TIPO'}
                                 </p>
                             </div>
 
@@ -714,40 +788,16 @@ export default function AbaRadioOperador({
                                     Nenhum recurso cadastrado na frota.
                                 </p>
                             ) : (
-                                recursosOrdenadosPopup.map((rec, idxRec) => {
-                                    const faixaAnterior =
-                                        idxRec > 0 ? recursosOrdenadosPopup[idxRec - 1].faixaPrioridade : null
-                                    const mostrarSeparador =
-                                        faixaAnterior !== null && faixaAnterior !== rec.faixaPrioridade
-
-                                    const tituloFaixa =
-                                        rec.faixaPrioridade === 0
-                                            ? `${rec.tipoUpper} • DISPONÍVEIS`
-                                            : rec.faixaPrioridade === 1
-                                                ? `${rec.tipoUpper} • OPERACIONAIS / EM ATENDIMENTO`
-                                                : rec.faixaPrioridade === 2
-                                                    ? 'OUTROS RECURSOS • DISPONÍVEIS (CONTINGÊNCIA)'
-                                                    : rec.faixaPrioridade === 3
-                                                        ? 'OUTROS RECURSOS • OPERACIONAIS / EM ATENDIMENTO'
-                                                        : 'OUTROS RECURSOS • INDISPONÍVEIS / BAIXADOS'
-
+                                recursosOrdenadosPopup.map((rec) => {
                                     const pillClasse = rec.estadoResumo.isOfflineApp
                                         ? 'bg-qth-red/25 text-red-300 border-red-500/60'
                                         : rec.meta.pillClass
+                                    const temDist =
+                                        typeof rec.distanciaKm === 'number' &&
+                                        Number.isFinite(rec.distanciaKm)
 
                                     return (
                                         <div key={rec.id} className="space-y-1">
-                                            {mostrarSeparador && (
-                                                <p className="text-[9px] font-extrabold text-slate-400 uppercase pt-1.5 px-1">
-                                                    {tituloFaixa}
-                                                </p>
-                                            )}
-                                            {idxRec === 0 && (
-                                                <p className="text-[9px] font-extrabold text-sky-300 uppercase px-1">
-                                                    {tituloFaixa}
-                                                </p>
-                                            )}
-
                                             <button
                                                 type="button"
                                                 disabled={salvandoSecao}
@@ -765,11 +815,18 @@ export default function AbaRadioOperador({
                                                     </span>
                                                 </div>
 
-                                                <span
-                                                    className={`text-[9px] px-1.5 py-0.5 rounded border shrink-0 ${pillClasse}`}
-                                                >
-                                                    {rec.estadoResumo.statusTexto}
-                                                </span>
+                                                <div className="flex items-center gap-1.5 shrink-0">
+                                                    {temDist && (
+                                                        <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-sky-950/80 text-sky-300 border border-sky-500/40">
+                                                            {rec.distanciaKm.toFixed(1)} KM
+                                                        </span>
+                                                    )}
+                                                    <span
+                                                        className={`text-[9px] px-1.5 py-0.5 rounded border ${pillClasse}`}
+                                                    >
+                                                        {rec.estadoResumo.statusTexto}
+                                                    </span>
+                                                </div>
                                             </button>
                                         </div>
                                     )
@@ -1098,21 +1155,25 @@ export default function AbaRadioOperador({
                     <div className="flex items-center justify-between border-b border-slate-700/70 pb-2">
                         <span className="text-xs font-extrabold text-qth-orange uppercase flex items-center gap-1.5">
                             <Layers className="w-3.5 h-3.5" />
-                            Recursos ({recursosOrdenadosMiniPainel.length})
+                            Recursos ({recomendacaoPainelLateral.recursos.length})
                         </span>
                         <span className="text-[9px] font-bold text-slate-400 uppercase">
-                            DISP › EMP › BAIX
+                            {recomendacaoPainelLateral.proximidadeAtiva
+                                ? 'DISTÂNCIA › STATUS'
+                                : 'DISP › EMP › BAIX'}
                         </span>
                     </div>
 
                     <p className="text-[10px] text-slate-400">
-                        {podeEditar
-                            ? 'Clique no recurso para selecionar e clicar em EMPENHAR VTR.'
-                            : 'Lista de recursos em modo somente leitura.'}
+                        {!recomendacaoPainelLateral.proximidadeAtiva
+                            ? 'Ocorrência sem coordenadas ou geolocalização indisponível: ordenação por status.'
+                            : podeEditar
+                                ? 'Ordenado por proximidade ao local e status. Clique para selecionar.'
+                                : 'Lista de recursos em modo somente leitura.'}
                     </p>
 
                     <div className="space-y-1.5 max-h-[460px] overflow-y-auto pr-0.5">
-                        {recursosOrdenadosMiniPainel.map((rec) => {
+                        {recomendacaoPainelLateral.recursos.map((rec) => {
                             const selecionado =
                                 podeEditar && viaturaParaEmpenhar.toUpperCase() === rec.prefixoUpper
                             const origemTag = obterEtiquetaOrigemRecurso(rec)
@@ -1124,6 +1185,9 @@ export default function AbaRadioOperador({
                             const pillClasse = estadoResumo.isOfflineApp
                                 ? 'bg-qth-red/25 text-red-300 border-red-500/60'
                                 : rec.meta.pillClass
+                            const temDist =
+                                typeof rec.distanciaKm === 'number' &&
+                                Number.isFinite(rec.distanciaKm)
 
                             return (
                                 <button
@@ -1150,11 +1214,18 @@ export default function AbaRadioOperador({
                                             {origemTag}
                                         </span>
                                     </div>
-                                    <span
-                                        className={`text-[9px] px-1.5 py-0.5 rounded border shrink-0 ${pillClasse}`}
-                                    >
-                                        {estadoResumo.statusTexto}
-                                    </span>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                        {temDist && (
+                                            <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-sky-950/80 text-sky-300 border border-sky-500/40">
+                                                {rec.distanciaKm.toFixed(1)} KM
+                                            </span>
+                                        )}
+                                        <span
+                                            className={`text-[9px] px-1.5 py-0.5 rounded border ${pillClasse}`}
+                                        >
+                                            {estadoResumo.statusTexto}
+                                        </span>
+                                    </div>
                                 </button>
                             )
                         })}

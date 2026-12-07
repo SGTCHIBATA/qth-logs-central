@@ -86,6 +86,7 @@ export default function ModalOcorrencia({
     ocorrencias = [],
     evolucoesDaOcorrencia,
     viaturas,
+    bases = [],
     remanejamentos = [],
     plantoesAtivos = [],
     mapaInstituicoes = {},
@@ -601,6 +602,7 @@ export default function ModalOcorrencia({
                             todosEmpenhos={todosEmpenhos}
                             ocorrencias={ocorrencias}
                             viaturas={viaturas}
+                            bases={bases}
                             remanejamentos={remanejamentos}
                             plantoesAtivos={plantoesAtivos}
                             mapaInstituicoes={mapaInstituicoes}

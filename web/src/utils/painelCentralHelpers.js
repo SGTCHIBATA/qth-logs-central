@@ -342,6 +342,167 @@ export function obterEstiloRecursoMiniPainel(statusRaw) {
   }
 }
 
+function parseCoordNumero(val, min, max) {
+  if (val === null || val === undefined || val === '') return null
+  const num = Number(String(val).trim().replace(',', '.'))
+  if (!Number.isFinite(num) || num < min || num > max) return null
+  return num
+}
+
+export function calcularDistanciaKm(lat1, lng1, lat2, lng2) {
+  try {
+    const aLat = parseCoordNumero(lat1, -90, 90)
+    const aLng = parseCoordNumero(lng1, -180, 180)
+    const bLat = parseCoordNumero(lat2, -90, 90)
+    const bLng = parseCoordNumero(lng2, -180, 180)
+    if (aLat === null || aLng === null || bLat === null || bLng === null) return null
+
+    const R = 6371
+    const dLat = ((bLat - aLat) * Math.PI) / 180
+    const dLng = ((bLng - aLng) * Math.PI) / 180
+    const h =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos((aLat * Math.PI) / 180) *
+        Math.cos((bLat * Math.PI) / 180) *
+        Math.sin(dLng / 2) *
+        Math.sin(dLng / 2)
+    return 2 * R * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h))
+  } catch {
+    return null
+  }
+}
+
+export function extrairCoordsOcorrenciaSegura(oc) {
+  if (!oc || typeof oc !== 'object') return null
+  try {
+    const latDireta = parseCoordNumero(oc.latitude, -90, 90)
+    const lngDireta = parseCoordNumero(oc.longitude, -180, 180)
+    if (latDireta !== null && lngDireta !== null) {
+      return { lat: latDireta, lng: lngDireta }
+    }
+
+    const extraida =
+      extrairLatLngDeTexto(oc.coordenadas) || extrairLatLngDeTexto(oc.link_localizacao)
+    if (extraida) {
+      const eLat = parseCoordNumero(extraida.lat, -90, 90)
+      const eLng = parseCoordNumero(extraida.lng, -180, 180)
+      if (eLat !== null && eLng !== null) {
+        return { lat: eLat, lng: eLng }
+      }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+export function extrairCoordsRecursoSegura(recurso, basesLookup = null) {
+  if (!recurso || typeof recurso !== 'object') return null
+  try {
+    const latVtr = parseCoordNumero(recurso.latitude ?? recurso.lat, -90, 90)
+    const lngVtr = parseCoordNumero(recurso.longitude ?? recurso.lng, -180, 180)
+    if (latVtr !== null && lngVtr !== null) {
+      return { lat: latVtr, lng: lngVtr }
+    }
+
+    const coordTexto =
+      extrairLatLngDeTexto(recurso.coordenadas) ||
+      extrairLatLngDeTexto(recurso.localizacao_atual)
+    if (coordTexto) {
+      const cLat = parseCoordNumero(coordTexto.lat, -90, 90)
+      const cLng = parseCoordNumero(coordTexto.lng, -180, 180)
+      if (cLat !== null && cLng !== null) {
+        return { lat: cLat, lng: cLng }
+      }
+    }
+
+    if (basesLookup && recurso.base_id) {
+      const baseObj =
+        typeof basesLookup.get === 'function'
+          ? basesLookup.get(recurso.base_id)
+          : basesLookup[recurso.base_id]
+      if (baseObj) {
+        const bLat = parseCoordNumero(baseObj.latitude ?? baseObj.lat, -90, 90)
+        const bLng = parseCoordNumero(baseObj.longitude ?? baseObj.lng, -180, 180)
+        if (bLat !== null && bLng !== null) {
+          return { lat: bLat, lng: bLng }
+        }
+      }
+    }
+
+    return null
+  } catch {
+    return null
+  }
+}
+
+// Prioridade 1: proximidade (distância em km até a ocorrência).
+// Prioridade 2: status/disponibilidade do recurso.
+// Fallback automático: quando a ocorrência não tem endereço/coordenadas ou há erro na obtenção de lat/lng,
+// ordena apenas pelo critério padrão de status/disponibilidade.
+export function ordenarRecursosRecomendados({
+  recursos = [],
+  ocorrencia = null,
+  basesLookup = null,
+  obterGrupoStatus = obterGrupoDisponibilidadeVtr,
+}) {
+  const lista = Array.isArray(recursos) ? recursos : []
+  const coordsOc = extrairCoordsOcorrenciaSegura(ocorrencia)
+  const proximidadeAtiva = Boolean(coordsOc)
+
+  const enriquecidos = lista.map((item) => {
+    const grupo =
+      typeof item?.grupo === 'number'
+        ? item.grupo
+        : obterGrupoStatus(item?.statusUpper || item?.status || 'DISPONIVEL')
+    const prefixo = String(item?.prefixoUpper || item?.prefixo || '')
+      .trim()
+      .toUpperCase()
+
+    let distanciaKm = null
+    if (proximidadeAtiva) {
+      const coordsRec = extrairCoordsRecursoSegura(item, basesLookup)
+      if (coordsRec) {
+        distanciaKm = calcularDistanciaKm(
+          coordsOc.lat,
+          coordsOc.lng,
+          coordsRec.lat,
+          coordsRec.lng
+        )
+      }
+    }
+
+    return {
+      ...item,
+      grupo,
+      prefixoUpper: prefixo,
+      distanciaKm,
+    }
+  })
+
+  enriquecidos.sort((a, b) => {
+    if (proximidadeAtiva) {
+      const aTemDist = typeof a.distanciaKm === 'number' && Number.isFinite(a.distanciaKm)
+      const bTemDist = typeof b.distanciaKm === 'number' && Number.isFinite(b.distanciaKm)
+
+      if (aTemDist && bTemDist && a.distanciaKm !== b.distanciaKm) {
+        return a.distanciaKm - b.distanciaKm
+      }
+      if (aTemDist && !bTemDist) return -1
+      if (!aTemDist && bTemDist) return 1
+    }
+
+    if (a.grupo !== b.grupo) return a.grupo - b.grupo
+    return a.prefixoUpper.localeCompare(b.prefixoUpper, 'pt-BR')
+  })
+
+  return {
+    recursos: enriquecidos,
+    proximidadeAtiva,
+    motivoFallback: proximidadeAtiva ? null : 'SEM_COORDENADAS_OCORRENCIA',
+  }
+}
+
 export function criarFormInicialPerfil(perfil) {
   const partesLotacao = (perfil?.municipio_lotacao || '').split(' - ')
   const cidadeLotacao = (partesLotacao[0] || '').trim().toUpperCase()

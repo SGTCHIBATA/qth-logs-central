@@ -20,6 +20,7 @@ const FORM_INSTITUICAO_INICIAL = {
   sigla: '',
   uf: '',
   municipio: '',
+  regional_saude_id: '',
   ativa: true,
   limite_viaturas: '50',
   limite_usuarios: '300',
@@ -34,6 +35,7 @@ export default function PainelInstituicoes({ perfilLogado }) {
   const isMaster = Boolean(perfilLogado?.is_platform_owner)
 
   const [instituicoes, setInstituicoes] = useState([])
+  const [regionais, setRegionais] = useState([])
   const [viaturas, setViaturas] = useState([])
   const [carregando, setCarregando] = useState(true)
   const [salvando, setSalvando] = useState(false)
@@ -59,6 +61,23 @@ export default function PainelInstituicoes({ perfilLogado }) {
     return est ? est.cidades.map((c) => c.toUpperCase()).sort() : []
   }, [form.uf])
 
+  const regionaisDaUf = useMemo(() => {
+    const ufLimpa = (form.uf || '').trim().toUpperCase()
+    return regionais.filter((r) => {
+      if (r.ativa === false && r.id !== form.regional_saude_id) return false
+      if (!ufLimpa) return true
+      return (r.uf || '').trim().toUpperCase() === ufLimpa
+    })
+  }, [regionais, form.uf, form.regional_saude_id])
+
+  const mapaRegionais = useMemo(() => {
+    const map = {}
+    for (const r of regionais) {
+      map[r.id] = `${r.uf} — ${r.codigo ? `${r.codigo} • ` : ''}${(r.nome || '').toUpperCase()}`
+    }
+    return map
+  }, [regionais])
+
   useEffect(() => {
     if (!isMaster) {
       setCarregando(false)
@@ -69,9 +88,10 @@ export default function PainelInstituicoes({ perfilLogado }) {
 
   async function carregarDados() {
     setCarregando(true)
-    const [{ data: dataInsts, error: errInsts }, { data: dataVtrs }] = await Promise.all([
+    const [{ data: dataInsts, error: errInsts }, { data: dataVtrs }, { data: dataRegs }] = await Promise.all([
       supabase.from('instituicoes').select('*').order('nome', { ascending: true }),
       supabase.from('viaturas').select('*').order('prefixo', { ascending: true }),
+      supabase.from('regionais_saude').select('*').order('uf', { ascending: true }).order('nome', { ascending: true }),
     ])
 
     if (!errInsts && dataInsts) {
@@ -82,6 +102,9 @@ export default function PainelInstituicoes({ perfilLogado }) {
     }
     if (dataVtrs) {
       setViaturas(dataVtrs)
+    }
+    if (dataRegs) {
+      setRegionais(dataRegs)
     }
     setCarregando(false)
   }
@@ -94,6 +117,7 @@ export default function PainelInstituicoes({ perfilLogado }) {
       sigla: (inst.sigla || '').toUpperCase(),
       uf: (inst.uf || '').toUpperCase(),
       municipio: (inst.municipio || '').toUpperCase(),
+      regional_saude_id: inst.regional_saude_id || '',
       ativa: inst.ativa !== false,
       limite_viaturas: String(inst.limite_viaturas ?? 50),
       limite_usuarios: String(inst.limite_usuarios ?? 300),
@@ -127,6 +151,7 @@ export default function PainelInstituicoes({ perfilLogado }) {
       sigla: form.sigla.trim().toUpperCase() || null,
       uf: form.uf.trim().toUpperCase() || null,
       municipio: form.municipio.trim().toUpperCase() || null,
+      regional_saude_id: form.regional_saude_id || null,
       ativa: Boolean(form.ativa),
       limite_viaturas: Math.max(1, parseInt(form.limite_viaturas, 10) || 50),
       limite_usuarios: Math.max(1, parseInt(form.limite_usuarios, 10) || 300),
@@ -158,7 +183,7 @@ export default function PainelInstituicoes({ perfilLogado }) {
           registroId: editandoId,
           anterior: instOriginal,
           novo: payload,
-          campos: ['nome', 'sigla', 'ativa', 'routing_enabled', 'routing_mode', 'routing_url'],
+          campos: ['nome', 'sigla', 'regional_saude_id', 'ativa', 'routing_enabled', 'routing_mode', 'routing_url'],
         })
         setMensagem(`Instituição "${payload.nome}" atualizada.`)
         cancelarEdicao()
@@ -340,7 +365,7 @@ export default function PainelInstituicoes({ perfilLogado }) {
             label="UF Sede"
             opcoes={listaEstados}
             valor={form.uf}
-            onChange={(uf) => setForm({ ...form, uf, municipio: '' })}
+            onChange={(uf) => setForm({ ...form, uf, municipio: '', regional_saude_id: '' })}
           />
 
           <SelectPesquisavel
@@ -350,6 +375,25 @@ export default function PainelInstituicoes({ perfilLogado }) {
             permiteTextoLivre={true}
             onChange={(cid) => setForm({ ...form, municipio: cid })}
           />
+
+          <div className="lg:col-span-2">
+            <label className="block text-[11px] font-bold text-slate-300 mb-1 uppercase">
+              Regional de Saúde (Mesma UF)
+            </label>
+            <select
+              value={form.regional_saude_id}
+              onChange={(e) => setForm({ ...form, regional_saude_id: e.target.value })}
+              className="w-full bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase"
+            >
+              <option value="">SELECIONE A REGIONAL DE SAÚDE (OPCIONAL)</option>
+              {regionaisDaUf.map((reg) => (
+                <option key={reg.id} value={reg.id}>
+                  {reg.uf} — {reg.codigo ? `${reg.codigo} • ` : ''}
+                  {reg.nome}
+                </option>
+              ))}
+            </select>
+          </div>
 
           <div>
             <label className="block text-[11px] font-bold text-slate-300 mb-1 uppercase">
@@ -494,6 +538,7 @@ export default function PainelInstituicoes({ perfilLogado }) {
             {instituicoes.map((inst) => {
               const qtdVtrs = viaturas.filter((v) => v.instituicao_id === inst.id).length
               const urlExibida = inst.routing_url || inst.routing_endpoint_url
+              const regLabel = inst.regional_saude_id ? mapaRegionais[inst.regional_saude_id] : ''
               return (
                 <div
                   key={inst.id}
@@ -514,6 +559,11 @@ export default function PainelInstituicoes({ perfilLogado }) {
                       <p className="text-[11px] text-slate-400 mt-0.5 uppercase">
                         {inst.municipio || '—'}{inst.uf ? ` - ${inst.uf}` : ''} • {qtdVtrs} RECURSO(S) VINCULADO(S)
                       </p>
+                      {regLabel && (
+                        <p className="text-[11px] text-amber-300 mt-0.5">
+                          REGIONAL: {regLabel}
+                        </p>
+                      )}
                       <p className="text-[11px] text-sky-300 mt-1 break-all">
                         ROTA:{' '}
                         {inst.routing_enabled && urlExibida

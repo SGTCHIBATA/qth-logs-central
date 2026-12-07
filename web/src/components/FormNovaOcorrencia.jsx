@@ -1,6 +1,7 @@
+import { useState } from 'react'
 import { PhoneCall } from 'lucide-react'
 import SelectPesquisavel from './SelectPesquisavel'
-import BlocoLocalizacaoRapida from './BlocoLocalizacaoRapida'
+import BlocoLocalizacaoRapida, { BotaoGerarCoordenadasEndereco } from './BlocoLocalizacaoRapida'
 import {
     PRIORIDADES,
     NATUREZAS_ATENDIMENTO,
@@ -21,6 +22,8 @@ export default function FormNovaOcorrencia({
     onSubmit,
     onDescartar,
 }) {
+    const [avisoGeoEndereco, setAvisoGeoEndereco] = useState('')
+
     return (
         <form
             onSubmit={onSubmit}
@@ -139,7 +142,10 @@ export default function FormNovaOcorrencia({
                             <button
                                 key={nat}
                                 type="button"
-                                onClick={() => setFormNova({ ...formNova, tipo_atendimento: nat })}
+                                onClick={() => {
+                                    setAvisoGeoEndereco('')
+                                    setFormNova({ ...formNova, tipo_atendimento: nat })
+                                }}
                                 className={`py-2 px-3 rounded-lg text-xs font-extrabold uppercase border cursor-pointer transition-colors ${formNova.tipo_atendimento === nat
                                         ? 'bg-qth-orange text-white border-qth-orange'
                                         : 'bg-qth-card text-slate-300 border-slate-600 hover:border-slate-500'
@@ -175,7 +181,7 @@ export default function FormNovaOcorrencia({
 
             {formNova.tipo_atendimento === 'PRIMÁRIO' ? (
                 <div className="bg-qth-card/70 border border-slate-700/70 rounded-xl p-3 space-y-3">
-                    <div className="flex flex-wrap items-center gap-4">
+                    <div className="flex flex-wrap items-center gap-3">
                         <span className="text-[11px] font-bold text-qth-orange uppercase">
                             Endereço (Padrão QTH Logs):
                         </span>
@@ -183,7 +189,10 @@ export default function FormNovaOcorrencia({
                             <button
                                 key={via}
                                 type="button"
-                                onClick={() => setFormNova({ ...formNova, tipo_via: via })}
+                                onClick={() => {
+                                    setAvisoGeoEndereco('')
+                                    setFormNova({ ...formNova, tipo_via: via })
+                                }}
                                 className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer border ${formNova.tipo_via === via
                                         ? 'bg-qth-orange/25 text-orange-200 border-qth-orange'
                                         : 'bg-qth-bg text-slate-400 border-slate-700'
@@ -193,12 +202,6 @@ export default function FormNovaOcorrencia({
                             </button>
                         ))}
                     </div>
-
-                    <BlocoLocalizacaoRapida
-                        dados={formNova}
-                        setDados={setFormNova}
-                        resetKey="nova-ocorrencia"
-                    />
 
                     {formNova.tipo_via === 'Urbana' ? (
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -364,151 +367,191 @@ export default function FormNovaOcorrencia({
                             />
                         </div>
                     )}
+
+                    <BotaoGerarCoordenadasEndereco
+                        dados={formNova}
+                        setDados={setFormNova}
+                        fullWidth={true}
+                        onResultado={setAvisoGeoEndereco}
+                    />
+
+                    {avisoGeoEndereco && (
+                        <p className="text-[11px] text-emerald-200 bg-emerald-950/45 border border-emerald-500/40 px-2.5 py-1.5 rounded-lg">
+                            {avisoGeoEndereco}
+                        </p>
+                    )}
+
+                    <BlocoLocalizacaoRapida
+                        dados={formNova}
+                        setDados={setFormNova}
+                        resetKey="nova-ocorrencia"
+                    />
                 </div>
             ) : (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                    <div className="bg-qth-card/70 border border-slate-700/70 rounded-xl p-3 space-y-2.5">
-                        <p className="text-[11px] font-extrabold text-qth-orange uppercase">
-                            Origem da Transferência
-                        </p>
-                        <input
-                            type="text"
-                            placeholder="INSTITUIÇÃO / LOCAL DE ORIGEM"
-                            value={formNova.origem_instituicao}
-                            onChange={(e) =>
-                                setFormNova({
-                                    ...formNova,
-                                    origem_instituicao: e.target.value.toUpperCase(),
-                                })
-                            }
-                            className="w-full bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase"
-                        />
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="space-y-3">
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                        <div className="bg-qth-card/70 border border-slate-700/70 rounded-xl p-3 space-y-2.5">
+                            <p className="text-[11px] font-extrabold text-qth-orange uppercase">
+                                Origem da Transferência
+                            </p>
                             <input
                                 type="text"
-                                placeholder="RUA / AVENIDA"
-                                value={formNova.origem_rua}
-                                onChange={(e) =>
-                                    setFormNova({ ...formNova, origem_rua: e.target.value.toUpperCase() })
-                                }
-                                className="sm:col-span-2 bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase"
-                            />
-                            <input
-                                type="text"
-                                placeholder="Nº"
-                                value={formNova.origem_numero}
+                                placeholder="INSTITUIÇÃO / LOCAL DE ORIGEM"
+                                value={formNova.origem_instituicao}
                                 onChange={(e) =>
                                     setFormNova({
                                         ...formNova,
-                                        origem_numero: e.target.value.toUpperCase(),
+                                        origem_instituicao: e.target.value.toUpperCase(),
                                     })
                                 }
-                                className="bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase"
+                                className="w-full bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase"
                             />
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                <input
+                                    type="text"
+                                    placeholder="RUA / AVENIDA"
+                                    value={formNova.origem_rua}
+                                    onChange={(e) =>
+                                        setFormNova({ ...formNova, origem_rua: e.target.value.toUpperCase() })
+                                    }
+                                    className="sm:col-span-2 bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase"
+                                />
+                                <input
+                                    type="text"
+                                    placeholder="Nº"
+                                    value={formNova.origem_numero}
+                                    onChange={(e) =>
+                                        setFormNova({
+                                            ...formNova,
+                                            origem_numero: e.target.value.toUpperCase(),
+                                        })
+                                    }
+                                    className="bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase"
+                                />
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                <input
+                                    type="text"
+                                    placeholder="BAIRRO"
+                                    value={formNova.origem_bairro}
+                                    onChange={(e) =>
+                                        setFormNova({
+                                            ...formNova,
+                                            origem_bairro: e.target.value.toUpperCase(),
+                                        })
+                                    }
+                                    className="bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase"
+                                />
+                                <SelectPesquisavel
+                                    label="UF"
+                                    opcoes={listaEstados}
+                                    valor={formNova.origem_uf}
+                                    onChange={(uf) =>
+                                        setFormNova({ ...formNova, origem_uf: uf, origem_cidade: '' })
+                                    }
+                                />
+                                <SelectPesquisavel
+                                    label="Cidade"
+                                    opcoes={cidadesNovaOrig}
+                                    valor={formNova.origem_cidade}
+                                    permiteTextoLivre={true}
+                                    onChange={(cid) => setFormNova({ ...formNova, origem_cidade: cid })}
+                                />
+                            </div>
                         </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+
+                        <div className="bg-qth-card/70 border border-slate-700/70 rounded-xl p-3 space-y-2.5">
+                            <p className="text-[11px] font-extrabold text-qth-orange uppercase">
+                                Destino da Transferência
+                            </p>
                             <input
                                 type="text"
-                                placeholder="BAIRRO"
-                                value={formNova.origem_bairro}
+                                placeholder="INSTITUIÇÃO / LOCAL DE DESTINO"
+                                value={formNova.destino_instituicao}
                                 onChange={(e) =>
                                     setFormNova({
                                         ...formNova,
-                                        origem_bairro: e.target.value.toUpperCase(),
+                                        destino_instituicao: e.target.value.toUpperCase(),
                                     })
                                 }
-                                className="bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase"
+                                className="w-full bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase"
                             />
-                            <SelectPesquisavel
-                                label="UF"
-                                opcoes={listaEstados}
-                                valor={formNova.origem_uf}
-                                onChange={(uf) =>
-                                    setFormNova({ ...formNova, origem_uf: uf, origem_cidade: '' })
-                                }
-                            />
-                            <SelectPesquisavel
-                                label="Cidade"
-                                opcoes={cidadesNovaOrig}
-                                valor={formNova.origem_cidade}
-                                permiteTextoLivre={true}
-                                onChange={(cid) => setFormNova({ ...formNova, origem_cidade: cid })}
-                            />
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                <input
+                                    type="text"
+                                    placeholder="RUA / AVENIDA"
+                                    value={formNova.destino_rua}
+                                    onChange={(e) =>
+                                        setFormNova({
+                                            ...formNova,
+                                            destino_rua: e.target.value.toUpperCase(),
+                                        })
+                                    }
+                                    className="sm:col-span-2 bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase"
+                                />
+                                <input
+                                    type="text"
+                                    placeholder="Nº"
+                                    value={formNova.destino_numero}
+                                    onChange={(e) =>
+                                        setFormNova({
+                                            ...formNova,
+                                            destino_numero: e.target.value.toUpperCase(),
+                                        })
+                                    }
+                                    className="bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase"
+                                />
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                <input
+                                    type="text"
+                                    placeholder="BAIRRO"
+                                    value={formNova.destino_bairro}
+                                    onChange={(e) =>
+                                        setFormNova({
+                                            ...formNova,
+                                            destino_bairro: e.target.value.toUpperCase(),
+                                        })
+                                    }
+                                    className="bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase"
+                                />
+                                <SelectPesquisavel
+                                    label="UF"
+                                    opcoes={listaEstados}
+                                    valor={formNova.destino_uf}
+                                    onChange={(uf) =>
+                                        setFormNova({ ...formNova, destino_uf: uf, destino_cidade: '' })
+                                    }
+                                />
+                                <SelectPesquisavel
+                                    label="Cidade"
+                                    opcoes={cidadesNovaDest}
+                                    valor={formNova.destino_cidade}
+                                    permiteTextoLivre={true}
+                                    onChange={(cid) => setFormNova({ ...formNova, destino_cidade: cid })}
+                                />
+                            </div>
                         </div>
                     </div>
 
-                    <div className="bg-qth-card/70 border border-slate-700/70 rounded-xl p-3 space-y-2.5">
-                        <p className="text-[11px] font-extrabold text-qth-orange uppercase">
-                            Destino da Transferência
+                    <BotaoGerarCoordenadasEndereco
+                        dados={formNova}
+                        setDados={setFormNova}
+                        fullWidth={true}
+                        onResultado={setAvisoGeoEndereco}
+                    />
+
+                    {avisoGeoEndereco && (
+                        <p className="text-[11px] text-emerald-200 bg-emerald-950/45 border border-emerald-500/40 px-2.5 py-1.5 rounded-lg">
+                            {avisoGeoEndereco}
                         </p>
-                        <input
-                            type="text"
-                            placeholder="INSTITUIÇÃO / LOCAL DE DESTINO"
-                            value={formNova.destino_instituicao}
-                            onChange={(e) =>
-                                setFormNova({
-                                    ...formNova,
-                                    destino_instituicao: e.target.value.toUpperCase(),
-                                })
-                            }
-                            className="w-full bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase"
-                        />
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                            <input
-                                type="text"
-                                placeholder="RUA / AVENIDA"
-                                value={formNova.destino_rua}
-                                onChange={(e) =>
-                                    setFormNova({
-                                        ...formNova,
-                                        destino_rua: e.target.value.toUpperCase(),
-                                    })
-                                }
-                                className="sm:col-span-2 bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase"
-                            />
-                            <input
-                                type="text"
-                                placeholder="Nº"
-                                value={formNova.destino_numero}
-                                onChange={(e) =>
-                                    setFormNova({
-                                        ...formNova,
-                                        destino_numero: e.target.value.toUpperCase(),
-                                    })
-                                }
-                                className="bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase"
-                            />
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                            <input
-                                type="text"
-                                placeholder="BAIRRO"
-                                value={formNova.destino_bairro}
-                                onChange={(e) =>
-                                    setFormNova({
-                                        ...formNova,
-                                        destino_bairro: e.target.value.toUpperCase(),
-                                    })
-                                }
-                                className="bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase"
-                            />
-                            <SelectPesquisavel
-                                label="UF"
-                                opcoes={listaEstados}
-                                valor={formNova.destino_uf}
-                                onChange={(uf) =>
-                                    setFormNova({ ...formNova, destino_uf: uf, destino_cidade: '' })
-                                }
-                            />
-                            <SelectPesquisavel
-                                label="Cidade"
-                                opcoes={cidadesNovaDest}
-                                valor={formNova.destino_cidade}
-                                permiteTextoLivre={true}
-                                onChange={(cid) => setFormNova({ ...formNova, destino_cidade: cid })}
-                            />
-                        </div>
-                    </div>
+                    )}
+
+                    <BlocoLocalizacaoRapida
+                        dados={formNova}
+                        setDados={setFormNova}
+                        resetKey="nova-ocorrencia-transf"
+                    />
                 </div>
             )}
 
