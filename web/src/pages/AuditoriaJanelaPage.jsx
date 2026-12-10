@@ -24,8 +24,104 @@ import {
     verificarAutenticidadePdfServidor,
 } from '../utils/exportadoresAuditoria'
 
+function obterListaRasOcorrencia(oc) {
+    if (!oc) return []
+    const fontes = [
+        oc.ras_registros,
+        oc.rasRegistros,
+        oc.ras_por_recurso_paciente,
+        oc.rasPorRecursoPaciente,
+        oc.ras_lista,
+    ]
+    const rawLista = fontes.find((item) => Array.isArray(item) && item.length > 0)
+    if (rawLista) {
+        return rawLista.map((item, idx) => {
+            const recurso =
+                item?.recurso ||
+                item?.prefixo ||
+                item?.viatura_prefixo ||
+                item?.viatura ||
+                (oc.prefixosConsolidados || [])[0] ||
+                'RECURSO'
+            const paciente =
+                item?.paciente_label ||
+                item?.pacienteLabel ||
+                item?.paciente_nome ||
+                item?.nome_paciente ||
+                item?.paciente_key ||
+                item?.pacienteKey ||
+                `PACIENTE ${idx + 1}`
+            const pacienteKey =
+                item?.paciente_key ||
+                item?.pacienteKey ||
+                `PAC_${idx + 1}`
+            return {
+                id: item?.id || `${oc.id}__${recurso}__${pacienteKey}`,
+                recurso,
+                paciente,
+                pacienteKey,
+                dados: item,
+            }
+        })
+    }
+
+    const prefixos = Array.isArray(oc.prefixosConsolidados) && oc.prefixosConsolidados.length > 0
+        ? oc.prefixosConsolidados
+        : ['RECURSO']
+    const totalVitimas = Math.max(1, Number(oc.numero_vitimas) || 1)
+    const listaFallback = []
+    prefixos.forEach((pref) => {
+        for (let v = 1; v <= totalVitimas; v += 1) {
+            const pKey = `PAC_${v}`
+            const pRotulo = totalVitimas === 1 && oc.nome_paciente
+                ? `${oc.nome_paciente} (VÍTIMA 1)`
+                : `VÍTIMA ${v}`
+            listaFallback.push({
+                id: `${oc.id}__${pref}__${pKey}`,
+                recurso: pref,
+                paciente: pRotulo,
+                pacienteKey: pKey,
+                dados: null,
+            })
+        }
+    })
+    return listaFallback
+}
+
+export function formatarConselhoEmissor(auditor) {
+    if (!auditor) return ''
+    const crmNum = String(auditor.crm_numero || '').trim().toUpperCase()
+    const crmUf = String(auditor.crm_uf || '').trim().toUpperCase()
+    const corenNum = String(auditor.coren_numero || '').trim().toUpperCase()
+    const corenUf = String(auditor.coren_uf || '').trim().toUpperCase()
+
+    const itens = []
+    if (crmNum && crmUf) itens.push(`CRM ${crmNum}/${crmUf}`)
+    else if (crmNum) itens.push(`CRM ${crmNum}`)
+
+    if (corenNum && corenUf) itens.push(`COREN ${corenNum}/${corenUf}`)
+    else if (corenNum) itens.push(`COREN ${corenNum}`)
+
+    return itens.join(' • ')
+}
+
 export default function AuditoriaJanelaPage({ perfil, session }) {
     const auditor = useMemo(() => obterIdentidadeAuditor(perfil, session), [perfil, session])
+    const auditorComConselho = useMemo(
+        () => ({
+            ...auditor,
+            crm_numero: auditor?.crm_numero ?? perfil?.crm_numero ?? '',
+            crm_uf: auditor?.crm_uf ?? perfil?.crm_uf ?? '',
+            coren_numero: auditor?.coren_numero ?? perfil?.coren_numero ?? '',
+            coren_uf: auditor?.coren_uf ?? perfil?.coren_uf ?? '',
+        }),
+        [auditor, perfil]
+    )
+    const conselhoResumo = useMemo(
+        () => formatarConselhoEmissor(auditorComConselho),
+        [auditorComConselho]
+    )
+
     const inputVerificarPdfRef = useRef(null)
 
     const [carregando, setCarregando] = useState(true)
@@ -38,6 +134,7 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
     const [ocorrencias, setOcorrencias] = useState([])
     const [instituicoes, setInstituicoes] = useState([])
     const [ocorrenciaSelecionadaId, setOcorrenciaSelecionadaId] = useState(null)
+    const [rasSelecionadaId, setRasSelecionadaId] = useState(null)
 
     const [buscaTexto, setBuscaTexto] = useState('')
     const [filtroStatus, setFiltroStatus] = useState('TODOS')
@@ -63,15 +160,15 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
                 instituicaoId: auditor.instituicaoId,
                 cargo: auditor.cargo,
             })
-            setOcorrencias(dados.ocorrencias || [])
+            const listaOcorrencias = dados.ocorrencias || []
+            setOcorrencias(listaOcorrencias)
             setInstituicoes(dados.instituicoes || [])
             if (
-                dados.ocorrencias?.length > 0 &&
-                (!ocorrenciaSelecionadaId || !dados.ocorrencias.some((o) => o.id === ocorrenciaSelecionadaId))
+                ocorrenciaSelecionadaId &&
+                !listaOcorrencias.some((o) => o.id === ocorrenciaSelecionadaId)
             ) {
-                setOcorrenciaSelecionadaId(dados.ocorrencias[0].id)
-            } else if (!dados.ocorrencias?.length) {
                 setOcorrenciaSelecionadaId(null)
+                setRasSelecionadaId(null)
             }
         } catch (e) {
             setErro(e?.message || 'Falha ao carregar dados de auditoria.')
@@ -173,15 +270,40 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
     ])
 
     const ocorrenciaDetalhe = useMemo(() => {
+        if (!ocorrenciaSelecionadaId) return null
         return (
             ocorrenciasFiltradas.find((o) => o.id === ocorrenciaSelecionadaId) ||
             ocorrencias.find((o) => o.id === ocorrenciaSelecionadaId) ||
-            ocorrenciasFiltradas[0] ||
             null
         )
     }, [ocorrenciasFiltradas, ocorrencias, ocorrenciaSelecionadaId])
 
+    const rasDisponiveisDetalhe = useMemo(() => {
+        return obterListaRasOcorrencia(ocorrenciaDetalhe)
+    }, [ocorrenciaDetalhe])
+
+    const rasSelecionadaObj = useMemo(() => {
+        if (!ocorrenciaDetalhe || rasDisponiveisDetalhe.length === 0) return null
+        return (
+            rasDisponiveisDetalhe.find((r) => r.id === rasSelecionadaId) ||
+            rasDisponiveisDetalhe[0] ||
+            null
+        )
+    }, [ocorrenciaDetalhe, rasDisponiveisDetalhe, rasSelecionadaId])
+
+    const ocorrenciasParaExportacao = useMemo(() => {
+        if (ocorrenciaDetalhe) return [ocorrenciaDetalhe]
+        return ocorrenciasFiltradas
+    }, [ocorrenciaDetalhe, ocorrenciasFiltradas])
+
     const filtrosResumo = useMemo(() => {
+        if (ocorrenciaDetalhe) {
+            const sufixoRas = rasSelecionadaObj
+                ? ` | RAS=${rasSelecionadaObj.recurso} / ${rasSelecionadaObj.paciente}`
+                : ''
+            return `INDIVIDUALIZADA: OC #${ocorrenciaDetalhe.numero_ocorrencia || ocorrenciaDetalhe.id}${sufixoRas}`
+        }
+
         const partes = []
         if (buscaTexto.trim()) partes.push(`Busca="${buscaTexto.trim()}"`)
         if (filtroStatus !== 'TODOS') partes.push(`Status=${filtroStatus}`)
@@ -196,8 +318,10 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
         if (filtroOrigem !== 'TODOS') partes.push(`Origem=${filtroOrigem}`)
         if (filtroMarcador !== 'TODOS') partes.push(`Marcador=${filtroMarcador}`)
         if (dataInicio || dataFim) partes.push(`Período=${dataInicio || 'início'} a ${dataFim || 'hoje'}`)
-        return partes.join(' | ') || 'TODAS AS OCORRÊNCIAS'
+        return partes.join(' | ') || 'RESUMO GERAL (TODAS AS OCORRÊNCIAS)'
     }, [
+        ocorrenciaDetalhe,
+        rasSelecionadaObj,
         auditor.instituicaoId,
         instituicoes,
         buscaTexto,
@@ -212,18 +336,41 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
         dataFim,
     ])
 
-    async function handleGerarPdfAssinado() {
+    function handleAlternarSelecaoOcorrencia(e, ocId) {
+        e.stopPropagation()
+        if (ocorrenciaSelecionadaId === ocId) {
+            setOcorrenciaSelecionadaId(null)
+            setRasSelecionadaId(null)
+        } else {
+            setOcorrenciaSelecionadaId(ocId)
+            const ocAlvo = ocorrencias.find((o) => o.id === ocId)
+            const rasLista = obterListaRasOcorrencia(ocAlvo)
+            setRasSelecionadaId(rasLista[0]?.id || null)
+        }
+    }
+
+    function handleCliqueAreaVazia() {
+        if (ocorrenciaSelecionadaId !== null || rasSelecionadaId !== null) {
+            setOcorrenciaSelecionadaId(null)
+            setRasSelecionadaId(null)
+        }
+    }
+
+    async function handleGerarPdfAssinado(e) {
+        e?.stopPropagation()
         setGerandoPdf(true)
         setErro('')
         try {
             const selo = await gerarPdfAuditoriaAssinadoServidor({
-                ocorrencias: ocorrenciasFiltradas,
+                ocorrencias: ocorrenciasParaExportacao,
                 ocorrenciaDetalhe,
+                rasSelecionada: ocorrenciaDetalhe ? rasSelecionadaObj : null,
                 filtrosResumo,
+                auditor: auditorComConselho,
             })
             setSeloPdfGerado(selo)
-        } catch (e) {
-            setErro(e?.message || 'Falha ao gerar PDF assinado.')
+        } catch (err) {
+            setErro(err?.message || 'Falha ao gerar PDF assinado.')
         } finally {
             setGerandoPdf(false)
         }
@@ -250,8 +397,14 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
     }
 
     return (
-        <div className="space-y-4">
-            <div className="bg-qth-card border border-slate-700 rounded-2xl p-4 space-y-3">
+        <div
+            onClick={handleCliqueAreaVazia}
+            className="space-y-4 min-h-[70vh]"
+        >
+            <div
+                onClick={(e) => e.stopPropagation()}
+                className="bg-qth-card border border-slate-700 rounded-2xl p-4 space-y-3"
+            >
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-700/70 pb-3">
                     <div className="space-y-0.5 text-xs">
                         <h1 className="text-sm font-extrabold text-qth-orange uppercase flex items-center gap-2">
@@ -259,12 +412,26 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
                             <span>QTH LOGS — AUDITORIA OPERACIONAL (MODO SOMENTE LEITURA)</span>
                         </h1>
                         <p className="text-[11px] text-slate-300">
-                            <strong>Gerado por:</strong> {auditor.nome} • <strong>Cargo:</strong> {auditor.cargo} •{' '}
-                            <strong>Matrícula:</strong> {auditor.matricula} • <strong>E-mail:</strong> {auditor.email}
+                            <strong>Gerado por:</strong> {auditorComConselho.nome} • <strong>Cargo:</strong> {auditorComConselho.cargo} •{' '}
+                            {conselhoResumo && (
+                                <>
+                                    <strong>Conselho:</strong> {conselhoResumo} •{' '}
+                                </>
+                            )}
+                            <strong>Matrícula:</strong> {auditorComConselho.matricula} • <strong>E-mail:</strong> {auditorComConselho.email}
                         </p>
                         <p className="text-[11px] text-slate-400">
-                            <strong>Filtros:</strong> {filtrosResumo} • <strong>Registros:</strong>{' '}
-                            {ocorrenciasFiltradas.length}
+                            <strong>Escopo de Impressão:</strong>{' '}
+                            {ocorrenciaDetalhe ? (
+                                <span className="text-qth-orange font-bold">
+                                    OCORRÊNCIA INDIVIDUALIZADA #{ocorrenciaDetalhe.numero_ocorrencia || ocorrenciaDetalhe.id}
+                                    {rasSelecionadaObj ? ` • ${rasSelecionadaObj.recurso} • ${rasSelecionadaObj.paciente}` : ''}
+                                </span>
+                            ) : (
+                                <span className="text-sky-300 font-bold">
+                                    RESUMO GERAL ({ocorrenciasFiltradas.length} registro(s)) — clique numa linha para individualizar ou numa área vazia para limpar
+                                </span>
+                            )}
                         </p>
                     </div>
 
@@ -291,8 +458,8 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
                             type="button"
                             onClick={() =>
                                 exportarAuditoriaCsv({
-                                    ocorrencias: ocorrenciasFiltradas,
-                                    auditor,
+                                    ocorrencias: ocorrenciasParaExportacao,
+                                    auditor: auditorComConselho,
                                     filtrosResumo,
                                 })
                             }
@@ -306,8 +473,8 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
                             type="button"
                             onClick={() =>
                                 exportarAuditoriaExcel({
-                                    ocorrencias: ocorrenciasFiltradas,
-                                    auditor,
+                                    ocorrencias: ocorrenciasParaExportacao,
+                                    auditor: auditorComConselho,
                                     filtrosResumo,
                                 })
                             }
@@ -321,8 +488,8 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
                             type="button"
                             onClick={() =>
                                 exportarAuditoriaWord({
-                                    ocorrencias: ocorrenciasFiltradas,
-                                    auditor,
+                                    ocorrencias: ocorrenciasParaExportacao,
+                                    auditor: auditorComConselho,
                                     filtrosResumo,
                                 })
                             }
@@ -349,7 +516,13 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
                             className="bg-qth-orange hover:bg-orange-600 text-white font-bold px-3 py-1.5 rounded-lg text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                         >
                             <ShieldCheck className="w-3.5 h-3.5" />
-                            <span>{gerandoPdf ? 'SELANDO PDF...' : 'GERAR PDF ASSINADO'}</span>
+                            <span>
+                                {gerandoPdf
+                                    ? 'SELANDO PDF...'
+                                    : ocorrenciaDetalhe
+                                        ? 'GERAR PDF (OCORRÊNCIA)'
+                                        : 'GERAR PDF ASSINADO'}
+                            </span>
                         </button>
                     </div>
                 </div>
@@ -474,7 +647,10 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
             </div>
 
             {seloPdfGerado && (
-                <div className="bg-emerald-950/60 border border-emerald-500/50 rounded-xl p-3 text-xs text-emerald-100 space-y-1">
+                <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="bg-emerald-950/60 border border-emerald-500/50 rounded-xl p-3 text-xs text-emerald-100 space-y-1"
+                >
                     <div className="font-extrabold uppercase flex items-center gap-1.5 text-emerald-300">
                         <ShieldCheck className="w-4 h-4" />
                         <span>
@@ -492,10 +668,11 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
 
             {resultadoVerificacao && (
                 <div
+                    onClick={(e) => e.stopPropagation()}
                     className={`border rounded-xl p-3 text-xs space-y-1 ${resultadoVerificacao.autentico
-                            ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-100'
-                            : 'bg-qth-red/20 border-red-500/60 text-red-200'
-                        }`}
+                        ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-100'
+                        : 'bg-qth-red/20 border-red-500/60 text-red-200'
+                    }`}
                 >
                     <div className="font-extrabold uppercase flex items-center gap-1.5">
                         {resultadoVerificacao.autentico ? (
@@ -526,18 +703,24 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
             )}
 
             {erro && (
-                <div className="bg-qth-red/20 border border-red-500/50 text-red-200 text-xs p-3 rounded-xl">
+                <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="bg-qth-red/20 border border-red-500/50 text-red-200 text-xs p-3 rounded-xl"
+                >
                     {erro}
                 </div>
             )}
 
-            <div className="bg-qth-card border border-slate-700 rounded-2xl overflow-hidden">
+            <div
+                onClick={(e) => e.stopPropagation()}
+                className="bg-qth-card border border-slate-700 rounded-2xl overflow-hidden"
+            >
                 <div className="px-4 py-2.5 bg-qth-bg/70 border-b border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="font-extrabold text-white uppercase">
                         Tabela de Ocorrências Auditadas ({ocorrenciasFiltradas.length})
                     </span>
                     <span className="text-[11px] text-slate-400">
-                        Clique em uma linha para inspecionar o fluxo cronológico abaixo
+                        Clique em uma ocorrência para selecionar apenas ela • Clique fora em área vazia para limpar a seleção
                     </span>
                 </div>
 
@@ -571,11 +754,11 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
                                     return (
                                         <tr
                                             key={oc.id}
-                                            onClick={() => setOcorrenciaSelecionadaId(oc.id)}
+                                            onClick={(e) => handleAlternarSelecaoOcorrencia(e, oc.id)}
                                             className={`transition-colors cursor-pointer uppercase ${selecionada
-                                                    ? 'bg-slate-800/90 text-white'
-                                                    : 'hover:bg-slate-800/40 text-slate-200'
-                                                }`}
+                                                ? 'bg-slate-800/90 text-white'
+                                                : 'hover:bg-slate-800/40 text-slate-200'
+                                            }`}
                                         >
                                             <td className="py-2 px-3 font-extrabold text-qth-orange whitespace-nowrap">
                                                 #{oc.numero_ocorrencia || 'S/N'}
@@ -612,17 +795,20 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
                 )}
             </div>
 
-            <div className="bg-qth-card border border-slate-700 rounded-2xl p-4 space-y-3">
+            <div
+                onClick={(e) => e.stopPropagation()}
+                className="bg-qth-card border border-slate-700 rounded-2xl p-4 space-y-3"
+            >
                 {!ocorrenciaDetalhe ? (
                     <p className="text-xs text-slate-400">
-                        Selecione uma ocorrência na tabela acima para inspecionar o fluxo cronológico.
+                        Nenhuma ocorrência selecionada no momento. A impressão/exportação usará o resumo geral ({ocorrenciasFiltradas.length} registro(s)). Clique em uma ocorrência na tabela para individualizar.
                     </p>
                 ) : (
                     <>
                         <div className="border-b border-slate-700 pb-3 space-y-1.5">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                                 <h2 className="text-sm font-extrabold text-white uppercase">
-                                    OCORRÊNCIA #{ocorrenciaDetalhe.numero_ocorrencia || 'S/N'}
+                                    OCORRÊNCIA #{ocorrenciaDetalhe.numero_ocorrencia || 'S/N'} (SELECIONADA PARA IMPRESSÃO)
                                 </h2>
                                 <span className="text-[11px] font-mono text-slate-400 uppercase">
                                     ABERTURA: {ocorrenciaDetalhe.criadoEmFormatado}
@@ -641,6 +827,35 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
                                 <strong>CÓDIGO QTA:</strong> {ocorrenciaDetalhe.codigo_qta || '—'} •{' '}
                                 <strong>VÍTIMAS:</strong> {ocorrenciaDetalhe.numero_vitimas ?? 1}
                             </p>
+
+                            {rasDisponiveisDetalhe.length > 0 && (
+                                <div className="pt-2 space-y-1.5">
+                                    <span className="text-[11px] font-bold text-sky-300 uppercase block">
+                                        RAS INDIVIDUALIZADA (RECURSO + PACIENTE):
+                                    </span>
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {rasDisponiveisDetalhe.map((rasItem) => {
+                                            const ativa = rasSelecionadaObj?.id === rasItem.id
+                                            return (
+                                                <button
+                                                    key={rasItem.id}
+                                                    type="button"
+                                                    onClick={(e) => {
+                                                        e.stopPropagation()
+                                                        setRasSelecionadaId(rasItem.id)
+                                                    }}
+                                                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold uppercase cursor-pointer border ${ativa
+                                                        ? 'bg-qth-orange text-white border-qth-orange'
+                                                        : 'bg-qth-bg text-slate-300 border-slate-700 hover:border-slate-500'
+                                                    }`}
+                                                >
+                                                    {rasItem.recurso} • {rasItem.paciente}
+                                                </button>
+                                            )
+                                        })}
+                                    </div>
+                                </div>
+                            )}
                         </div>
 
                         <div className="space-y-2">
@@ -689,10 +904,11 @@ export default function AuditoriaJanelaPage({ perfil, session }) {
 
                         <div className="border-t border-slate-700/80 pt-2.5 text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-2">
                             <span>
-                                DOCUMENTO EM MODO SOMENTE LEITURA • RESPONSÁVEL: <strong>{auditor.nome}</strong> (
-                                {auditor.cargo})
+                                DOCUMENTO EM MODO SOMENTE LEITURA • RESPONSÁVEL: <strong>{auditorComConselho.nome}</strong> (
+                                {auditorComConselho.cargo}
+                                {conselhoResumo ? ` • ${conselhoResumo}` : ''})
                             </span>
-                            <span>E-MAIL: {auditor.email}</span>
+                            <span>E-MAIL: {auditorComConselho.email}</span>
                         </div>
                     </>
                 )}

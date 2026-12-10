@@ -1,6 +1,18 @@
 import { useEffect, useState, useMemo } from 'react'
 import { supabase } from '../lib/supabase'
 import { registrarAuditoria, registrarAlteracoesEmLote } from '../lib/auditoria'
+import {
+  exportarRelatorioInternoCsv,
+  exportarRelatorioInternoExcel,
+  exportarRelatorioInternoWord,
+  exportarRelatorioInternoPdfImpressao,
+} from '../utils/exportadoresRelatoriosInternos'
+import {
+  baixarModeloXlsxImportacao,
+  lerEValidarArquivoXlsxMassa,
+} from '../utils/importacaoXlsxMassa'
+import { criarItensTriagemImportacao } from '../utils/triagemImportacaoMassa'
+import TriagemImportacaoMassa from './TriagemImportacaoMassa'
 import SelectPesquisavel from './SelectPesquisavel'
 import cidadesData from '../data/cidades.json'
 import {
@@ -12,6 +24,12 @@ import {
   Search,
   Power,
   ShieldAlert,
+  Download,
+  Upload,
+  FileSpreadsheet,
+  FileText,
+  Printer,
+  Calendar,
 } from 'lucide-react'
 
 const FORM_INICIAL = {
@@ -53,6 +71,17 @@ function montarNomeCompletoRegional(nomeBase, municipioSede) {
   return `${prefixo} - ${sede}`
 }
 
+function extrairChaveDataIsoRegional(reg) {
+  const raw = reg?.atualizado_em || reg?.criado_em || ''
+  if (!raw) return ''
+  const dt = new Date(raw)
+  if (Number.isNaN(dt.getTime())) return String(raw).slice(0, 10)
+  const yyyy = dt.getFullYear()
+  const mm = String(dt.getMonth() + 1).padStart(2, '0')
+  const dd = String(dt.getDate()).padStart(2, '0')
+  return `${yyyy}-${mm}-${dd}`
+}
+
 export default function PainelRegionaisSaude({ perfil }) {
   const [regionais, setRegionais] = useState([])
   const [instituicoes, setInstituicoes] = useState([])
@@ -62,10 +91,21 @@ export default function PainelRegionaisSaude({ perfil }) {
   const [editandoId, setEditandoId] = useState(null)
   const [regionalOriginal, setRegionalOriginal] = useState(null)
   const [salvando, setSalvando] = useState(false)
+  const [alternandoRegionalId, setAlternandoRegionalId] = useState(null)
   const [erro, setErro] = useState('')
   const [buscaTexto, setBuscaTexto] = useState('')
   const [filtroUf, setFiltroUf] = useState('')
   const [filtroStatus, setFiltroStatus] = useState('TODAS')
+  const [dataUnica, setDataUnica] = useState('')
+  const [dataInicio, setDataInicio] = useState('')
+  const [dataFim, setDataFim] = useState('')
+
+  // Exportação interna, importação em massa .xlsx e fila de triagem
+  const [exportandoFormato, setExportandoFormato] = useState('')
+  const [mensagemRelatorio, setMensagemRelatorio] = useState('')
+  const [previsaoImportacao, setPrevisaoImportacao] = useState(null)
+  const [itensTriagemRegionais, setItensTriagemRegionais] = useState([])
+  const [importandoMassa, setImportandoMassa] = useState(false)
 
   const isMaster = Boolean(perfil?.is_platform_owner)
 
@@ -342,7 +382,7 @@ export default function PainelRegionaisSaude({ perfil }) {
       if (error) {
         setErro(`Erro ao atualizar Regional de Saúde: ${error.message}`)
       } else {
-        await registrarAlteracoesEmLote({
+        const resAud = await registrarAlteracoesEmLote({
           perfil,
           tabela: 'regionais_saude',
           registroId: editandoId,
@@ -350,6 +390,9 @@ export default function PainelRegionaisSaude({ perfil }) {
           novo: payload,
           campos: ['uf', 'codigo', 'nome', 'municipio_sede', 'municipios', 'ativa'],
         })
+        if (!resAud.ok) {
+          setErro('Regional atualizada, mas houve falha parcial na gravação da auditoria.')
+        }
         cancelarEdicao()
         carregarDados()
       }
@@ -363,7 +406,7 @@ export default function PainelRegionaisSaude({ perfil }) {
       if (error) {
         setErro(`Erro ao cadastrar Regional de Saúde: ${error.message}`)
       } else {
-        await registrarAuditoria({
+        const resAud = await registrarAuditoria({
           perfil,
           tabela: 'regionais_saude',
           registroId: data?.id,
@@ -371,6 +414,9 @@ export default function PainelRegionaisSaude({ perfil }) {
           campo: 'REGIONAL_SAUDE',
           valorNovo: `${ufLimpa} - ${nomeCompleto} (SEDE: ${sedeLimpa}, ${municipiosFinais.length} municípios)`,
         })
+        if (!resAud.ok) {
+          setErro('Regional cadastrada, mas houve falha ao gravar auditoria.')
+        }
         setForm({ ...FORM_INICIAL, uf: ufLimpa })
         setMunicipioCandidato('')
         carregarDados()
@@ -381,31 +427,39 @@ export default function PainelRegionaisSaude({ perfil }) {
   }
 
   async function handleAlternarAtiva(reg) {
-    if (!isMaster) return
-    const novoAtivo = !(reg.ativa !== false)
-    const { error } = await supabase
-      .from('regionais_saude')
-      .update({
-        ativa: novoAtivo,
-        atualizado_em: new Date().toISOString(),
+    if (!isMaster || alternandoRegionalId === reg.id) return
+    setAlternandoRegionalId(reg.id)
+    try {
+      const novoAtivo = !(reg.ativa !== false)
+      const { error } = await supabase
+        .from('regionais_saude')
+        .update({
+          ativa: novoAtivo,
+          atualizado_em: new Date().toISOString(),
+        })
+        .eq('id', reg.id)
+
+      if (error) {
+        alert(`Não foi possível alterar status da Regional: ${error.message}`)
+        return
+      }
+
+      const resAud = await registrarAuditoria({
+        perfil,
+        tabela: 'regionais_saude',
+        registroId: reg.id,
+        acao: 'EDICAO',
+        campo: 'ativa',
+        valorAnterior: String(reg.ativa !== false),
+        valorNovo: String(novoAtivo),
       })
-      .eq('id', reg.id)
-
-    if (error) {
-      alert(`Não foi possível alterar status da Regional: ${error.message}`)
-      return
+      if (!resAud.ok) {
+        alert('Status da regional alterado, mas houve falha na gravação da auditoria.')
+      }
+      carregarDados()
+    } finally {
+      setAlternandoRegionalId(null)
     }
-
-    await registrarAuditoria({
-      perfil,
-      tabela: 'regionais_saude',
-      registroId: reg.id,
-      acao: 'EDICAO',
-      campo: 'ativa',
-      valorAnterior: String(reg.ativa !== false),
-      valorNovo: String(novoAtivo),
-    })
-    carregarDados()
   }
 
   const regionaisFiltradas = useMemo(() => {
@@ -417,10 +471,14 @@ export default function PainelRegionaisSaude({ perfil }) {
       const sede = (reg.municipio_sede || '').toUpperCase()
       const listaMun = normalizarListaMunicipios(reg.municipios)
       const ativa = reg.ativa !== false
+      const dataIso = extrairChaveDataIsoRegional(reg)
 
       if (filtroUf && uf !== filtroUf) return false
       if (filtroStatus === 'ATIVAS' && !ativa) return false
       if (filtroStatus === 'INATIVAS' && ativa) return false
+      if (dataUnica && dataIso !== dataUnica) return false
+      if (dataInicio && (!dataIso || dataIso < dataInicio)) return false
+      if (dataFim && (!dataIso || dataIso > dataFim)) return false
 
       if (termo) {
         const bate =
@@ -433,7 +491,206 @@ export default function PainelRegionaisSaude({ perfil }) {
       }
       return true
     })
-  }, [regionais, buscaTexto, filtroUf, filtroStatus])
+  }, [regionais, buscaTexto, filtroUf, filtroStatus, dataUnica, dataInicio, dataFim])
+
+  const filtrosResumoRegionais = useMemo(() => {
+    const partes = []
+    if (buscaTexto.trim()) partes.push(`Busca="${buscaTexto.trim()}"`)
+    if (filtroUf) partes.push(`UF=${filtroUf}`)
+    if (filtroStatus !== 'TODAS') partes.push(`Status=${filtroStatus}`)
+    if (dataUnica) partes.push(`Data=${dataUnica}`)
+    if (dataInicio || dataFim) partes.push(`Período=${dataInicio || 'Início'} a ${dataFim || 'Fim'}`)
+    return partes.length > 0 ? partes.join(' | ') : 'TODAS AS REGIONAIS'
+  }, [buscaTexto, filtroUf, filtroStatus, dataUnica, dataInicio, dataFim])
+
+  const colunasRelatorioRegionais = useMemo(
+    () => [
+      { chave: 'uf', rotulo: 'UF' },
+      { chave: 'codigo', rotulo: 'Código' },
+      { chave: 'nome', rotulo: 'Regional de Saúde' },
+      { chave: 'municipio_sede', rotulo: 'Município Sede' },
+      { chave: 'qtd_municipios', rotulo: 'Qtd. Municípios' },
+      { chave: 'municipios', rotulo: 'Municípios Participantes' },
+      { chave: 'instituicoes', rotulo: 'Instituições' },
+      { chave: 'ativa', rotulo: 'Ativa' },
+    ],
+    []
+  )
+
+  const linhasRelatorioRegionais = useMemo(() => {
+    return regionaisFiltradas.map((reg) => {
+      const listaMun = normalizarListaMunicipios(reg.municipios)
+      return {
+        uf: (reg.uf || '—').toUpperCase(),
+        codigo: (reg.codigo || '—').toUpperCase(),
+        nome: (reg.nome || '—').toUpperCase(),
+        municipio_sede: (reg.municipio_sede || '—').toUpperCase(),
+        qtd_municipios: String(listaMun.length),
+        municipios: listaMun.length > 0 ? listaMun.join(', ') : '—',
+        instituicoes: String(contagemInstituicoesPorRegional[reg.id] || 0),
+        ativa: reg.ativa !== false ? 'SIM' : 'NÃO',
+      }
+    })
+  }, [regionaisFiltradas, contagemInstituicoesPorRegional])
+
+  async function handleExportarRegionais(formato) {
+    setMensagemRelatorio('')
+    setErro('')
+    setExportandoFormato(formato)
+    try {
+      const params = {
+        titulo: 'Relatório Interno de Regionais de Saúde',
+        subtitulo: 'Divisão territorial, sedes e municípios abrangidos',
+        tabelaAuditoria: 'regionais_saude',
+        nomeArquivoBase: 'relatorio-regionais-qth',
+        nomeAba: 'Regionais',
+        colunas: colunasRelatorioRegionais,
+        linhas: linhasRelatorioRegionais,
+        filtrosResumo: filtrosResumoRegionais,
+        perfil,
+      }
+      if (formato === 'CSV') await exportarRelatorioInternoCsv(params)
+      else if (formato === 'EXCEL') await exportarRelatorioInternoExcel(params)
+      else if (formato === 'WORD') await exportarRelatorioInternoWord(params)
+      else if (formato === 'PDF') await exportarRelatorioInternoPdfImpressao(params)
+      setMensagemRelatorio(`Relatório ${formato} exportado com ${linhasRelatorioRegionais.length} regional(is).`)
+    } catch (err) {
+      setErro(`Falha ao exportar ${formato}: ${err?.message || 'Erro inesperado'}`)
+    } finally {
+      setExportandoFormato('')
+    }
+  }
+
+  async function handleBaixarModeloRegionais() {
+    setMensagemRelatorio('')
+    setErro('')
+    try {
+      await baixarModeloXlsxImportacao({ escopo: 'regionais', perfil })
+      setMensagemRelatorio('Planilha modelo (.xlsx) de Regionais de Saúde baixada com restrições.')
+    } catch (err) {
+      setErro(`Erro ao gerar modelo .xlsx: ${err?.message || 'Erro inesperado'}`)
+    }
+  }
+
+  async function handleSelecionarArquivoXlsxRegionais(e) {
+    const arquivo = e.target.files?.[0]
+    e.target.value = ''
+    if (!arquivo) return
+    setMensagemRelatorio('')
+    setErro('')
+    try {
+      const resultado = await lerEValidarArquivoXlsxMassa({ escopo: 'regionais', arquivo })
+      const ocupadosPorUf = new Map()
+      for (const reg of regionais) {
+        const ufR = String(reg.uf || '').trim().toUpperCase()
+        if (!ocupadosPorUf.has(ufR)) ocupadosPorUf.set(ufR, new Map())
+        const subMap = ocupadosPorUf.get(ufR)
+        const listaR = normalizarListaMunicipios(reg.municipios)
+        const sedeR = String(reg.municipio_sede || '').trim().toUpperCase()
+        if (sedeR && !listaR.includes(sedeR)) listaR.push(sedeR)
+        for (const m of listaR) {
+          if (!subMap.has(m)) subMap.set(m, reg.nome || 'OUTRA REGIONAL')
+        }
+      }
+
+      const validasFiltradas = []
+      const errosExtras = [...resultado.erros]
+
+      for (const item of resultado.validas) {
+        const d = item.dados
+        const subMap = ocupadosPorUf.get(d.uf) || new Map()
+        const conflitos = []
+        const listaMun = normalizarListaMunicipios(d.municipios)
+        const sedeMun = String(d.municipio_sede || '').trim().toUpperCase()
+        const todosMun = sedeMun && !listaMun.includes(sedeMun) ? [...listaMun, sedeMun] : listaMun
+
+        for (const m of todosMun) {
+          if (subMap.has(m)) {
+            conflitos.push(`${m} já pertence a "${subMap.get(m)}"`)
+          }
+        }
+
+        if (conflitos.length > 0) {
+          errosExtras.push({
+            linha: item.linha,
+            motivos: [`Conflito de município na UF ${d.uf}: ${conflitos.join(', ')}`],
+          })
+        } else {
+          for (const m of todosMun) subMap.set(m, d.nome)
+          ocupadosPorUf.set(d.uf, subMap)
+          validasFiltradas.push({
+            ...item,
+            dados: {
+              ...d,
+              nome: montarNomeCompletoRegional(d.nome, sedeMun),
+              municipios: todosMun,
+            },
+          })
+        }
+      }
+
+      setPrevisaoImportacao({
+        ...resultado,
+        validas: validasFiltradas,
+        erros: errosExtras,
+      })
+      const itensFila = criarItensTriagemImportacao({
+        escopo: 'regionais',
+        erros: errosExtras,
+      })
+      setItensTriagemRegionais(itensFila)
+    } catch (err) {
+      setPrevisaoImportacao(null)
+      setItensTriagemRegionais([])
+      setErro(`Erro ao ler planilha .xlsx: ${err?.message || 'Arquivo inválido'}`)
+    }
+  }
+
+  async function handleConfirmarImportacaoMassaRegionais() {
+    if (!previsaoImportacao || previsaoImportacao.validas.length === 0) return
+    setImportandoMassa(true)
+    setErro('')
+    setMensagemRelatorio('')
+    let criadas = 0
+    let falhas = 0
+
+    for (const item of previsaoImportacao.validas) {
+      const d = item.dados
+      const { data: regCriada, error } = await supabase
+        .from('regionais_saude')
+        .insert({
+          uf: d.uf,
+          codigo: d.codigo,
+          nome: d.nome,
+          municipio_sede: d.municipio_sede,
+          municipios: d.municipios,
+          ativa: d.ativa,
+          atualizado_em: new Date().toISOString(),
+        })
+        .select()
+        .single()
+
+      if (error) {
+        falhas += 1
+      } else {
+        criadas += 1
+        await registrarAuditoria({
+          perfil,
+          tabela: 'regionais_saude',
+          registroId: regCriada?.id,
+          acao: 'IMPORTACAO_XLSX',
+          campo: 'REGIONAL_SAUDE',
+          valorNovo: `${d.uf} - ${d.nome} (${d.municipios.length} município(s))`,
+        })
+      }
+    }
+
+    setImportandoMassa(false)
+    setPrevisaoImportacao(null)
+    setItensTriagemRegionais([])
+    setMensagemRelatorio(`Importação concluída: ${criadas} regional(is) cadastrada(s)${falhas > 0 ? `, ${falhas} falha(s)` : ''}.`)
+    carregarDados()
+  }
 
   if (!isMaster) {
     return (
@@ -651,7 +908,7 @@ export default function PainelRegionaisSaude({ perfil }) {
         )}
       </form>
 
-      {/* Filtros e Listagem */}
+      {/* Filtros, Datas, Exportação e Importação .XLSX */}
       <div className="bg-qth-card border border-slate-700/70 rounded-xl p-3.5 space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           <div className="relative">
@@ -688,6 +945,171 @@ export default function PainelRegionaisSaude({ perfil }) {
             <option value="INATIVAS">SOMENTE INATIVAS</option>
           </select>
         </div>
+
+        <div className="flex flex-wrap items-center gap-3 bg-qth-bg/65 border border-slate-700/70 rounded-lg px-3 py-2 text-xs">
+          <span className="text-[10px] font-extrabold text-sky-300 uppercase flex items-center gap-1">
+            <Calendar className="w-3.5 h-3.5" />
+            Data / Período:
+          </span>
+          <label className="flex items-center gap-1.5 text-[11px] text-slate-300 font-semibold">
+            <span>Data única:</span>
+            <input
+              type="date"
+              value={dataUnica}
+              onChange={(e) => setDataUnica(e.target.value)}
+              className="bg-qth-card border border-slate-600 rounded-lg px-2 py-1 text-[11px] text-white focus:outline-none focus:border-qth-orange"
+            />
+          </label>
+          <label className="flex items-center gap-1.5 text-[11px] text-slate-300 font-semibold">
+            <span>De:</span>
+            <input
+              type="date"
+              value={dataInicio}
+              onChange={(e) => setDataInicio(e.target.value)}
+              className="bg-qth-card border border-slate-600 rounded-lg px-2 py-1 text-[11px] text-white focus:outline-none focus:border-qth-orange"
+            />
+          </label>
+          <label className="flex items-center gap-1.5 text-[11px] text-slate-300 font-semibold">
+            <span>Até:</span>
+            <input
+              type="date"
+              value={dataFim}
+              onChange={(e) => setDataFim(e.target.value)}
+              className="bg-qth-card border border-slate-600 rounded-lg px-2 py-1 text-[11px] text-white focus:outline-none focus:border-qth-orange"
+            />
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-700/60">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10px] font-extrabold text-slate-300 uppercase flex items-center gap-1 mr-1">
+              <Download className="w-3.5 h-3.5 text-qth-orange" />
+              Exportar ({linhasRelatorioRegionais.length}):
+            </span>
+            <button
+              type="button"
+              disabled={Boolean(exportandoFormato)}
+              onClick={() => handleExportarRegionais('CSV')}
+              className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <FileText className="w-3.5 h-3.5 text-sky-300" />
+              CSV
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(exportandoFormato)}
+              onClick={() => handleExportarRegionais('EXCEL')}
+              className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-300" />
+              EXCEL
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(exportandoFormato)}
+              onClick={() => handleExportarRegionais('WORD')}
+              className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <FileText className="w-3.5 h-3.5 text-blue-300" />
+              WORD
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(exportandoFormato)}
+              onClick={() => handleExportarRegionais('PDF')}
+              className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <Printer className="w-3.5 h-3.5 text-amber-300" />
+              PDF / IMPRIMIR
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleBaixarModeloRegionais}
+              className="bg-sky-950/70 hover:bg-sky-900 text-sky-200 border border-sky-500/40 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              BAIXAR MODELO .XLSX
+            </button>
+            <label className="bg-emerald-950/70 hover:bg-emerald-900 text-emerald-200 border border-emerald-500/40 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer">
+              <Upload className="w-3.5 h-3.5" />
+              IMPORTAR .XLSX
+              <input
+                type="file"
+                accept=".xlsx"
+                onChange={handleSelecionarArquivoXlsxRegionais}
+                className="hidden"
+              />
+            </label>
+          </div>
+        </div>
+
+        {mensagemRelatorio && (
+          <div className="text-[11px] font-semibold text-sky-200 bg-slate-900/70 border border-slate-700 rounded-lg px-2.5 py-1.5">
+            {mensagemRelatorio}
+          </div>
+        )}
+
+        {previsaoImportacao && (
+          <div className="bg-slate-900/90 border border-slate-600 rounded-xl p-3 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-extrabold text-white uppercase">
+                Prévia de Importação (.XLSX): {previsaoImportacao.validas.length} válida(s) •{' '}
+                <span className="text-red-400">{previsaoImportacao.erros.length} com erro</span>
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrevisaoImportacao(null)
+                    setItensTriagemRegionais([])
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-slate-700 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  DESCARTAR
+                </button>
+                <button
+                  type="button"
+                  disabled={importandoMassa || previsaoImportacao.validas.length === 0}
+                  onClick={handleConfirmarImportacaoMassaRegionais}
+                  className="px-3 py-1 rounded-lg bg-qth-green hover:bg-green-700 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  {importandoMassa
+                    ? 'IMPORTANDO...'
+                    : `CONFIRMAR CADASTRO (${previsaoImportacao.validas.length})`}
+                </button>
+              </div>
+            </div>
+
+            {previsaoImportacao.erros.length > 0 && (
+              <div className="max-h-28 overflow-y-auto bg-red-950/30 border border-red-500/40 rounded-lg p-2 space-y-1 text-[11px] text-red-200">
+                {previsaoImportacao.erros.map((er) => (
+                  <div key={er.linha}>
+                    <strong>Linha {er.linha}:</strong> {er.motivos.join(' ; ')}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {itensTriagemRegionais.length > 0 && (
+          <TriagemImportacaoMassa
+            escopo="regionais"
+            itens={itensTriagemRegionais}
+            perfil={perfil}
+            onAlterarItens={setItensTriagemRegionais}
+            onItemSalvo={({ item, restantes }) => {
+              carregarDados()
+              setMensagemRelatorio(
+                `Linha ${item?.linha} da regional salva no banco (${restantes} pendente(s) na triagem).`
+              )
+            }}
+            onFechar={() => setItensTriagemRegionais([])}
+          />
+        )}
       </div>
 
       {carregando ? (
@@ -767,8 +1189,9 @@ export default function PainelRegionaisSaude({ perfil }) {
 
                   <button
                     type="button"
+                    disabled={alternandoRegionalId === reg.id}
                     onClick={() => handleAlternarAtiva(reg)}
-                    className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                    className={`p-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-50 ${
                       ativa
                         ? 'bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-black'
                         : 'bg-qth-green/20 hover:bg-qth-green text-green-300 hover:text-white'

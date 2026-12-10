@@ -1,6 +1,18 @@
 import { useEffect, useState, useMemo } from 'react'
 import { supabase } from '../lib/supabase'
 import { registrarAuditoria, registrarAlteracoesEmLote } from '../lib/auditoria'
+import {
+  exportarRelatorioInternoCsv,
+  exportarRelatorioInternoExcel,
+  exportarRelatorioInternoWord,
+  exportarRelatorioInternoPdfImpressao,
+} from '../utils/exportadoresRelatoriosInternos'
+import {
+  baixarModeloXlsxImportacao,
+  lerEValidarArquivoXlsxMassa,
+} from '../utils/importacaoXlsxMassa'
+import { criarItensTriagemImportacao } from '../utils/triagemImportacaoMassa'
+import TriagemImportacaoMassa from './TriagemImportacaoMassa'
 import SelectPesquisavel from './SelectPesquisavel'
 import cidadesData from '../data/cidades.json'
 import {
@@ -14,6 +26,12 @@ import {
   MapPin,
   Navigation,
   Crosshair,
+  Download,
+  Upload,
+  FileSpreadsheet,
+  FileText,
+  Printer,
+  Calendar,
 } from 'lucide-react'
 
 const OPCOES_SEDE_NUCLEO = [
@@ -63,6 +81,17 @@ function formatarEnderecoExibicao(logradouro, numero) {
   return rua || num
 }
 
+function extrairChaveDataIsoBase(base) {
+  const raw = base?.atualizado_em || base?.criado_em || ''
+  if (!raw) return ''
+  const dt = new Date(raw)
+  if (Number.isNaN(dt.getTime())) return String(raw).slice(0, 10)
+  const yyyy = dt.getFullYear()
+  const mm = String(dt.getMonth() + 1).padStart(2, '0')
+  const dd = String(dt.getDate()).padStart(2, '0')
+  return `${yyyy}-${mm}-${dd}`
+}
+
 export default function PainelBases({ perfil }) {
   const [bases, setBases] = useState([])
   const [instituicoes, setInstituicoes] = useState([])
@@ -73,6 +102,7 @@ export default function PainelBases({ perfil }) {
   const [editandoId, setEditandoId] = useState(null)
   const [baseOriginal, setBaseOriginal] = useState(null)
   const [salvando, setSalvando] = useState(false)
+  const [alternandoId, setAlternandoId] = useState(null)
   const [geocodificando, setGeocodificando] = useState(false)
   const [erro, setErro] = useState('')
   const [avisoGeo, setAvisoGeo] = useState('')
@@ -80,6 +110,16 @@ export default function PainelBases({ perfil }) {
   const [filtroUf, setFiltroUf] = useState('')
   const [filtroRegional, setFiltroRegional] = useState('')
   const [filtroStatus, setFiltroStatus] = useState('TODAS')
+  const [dataUnica, setDataUnica] = useState('')
+  const [dataInicio, setDataInicio] = useState('')
+  const [dataFim, setDataFim] = useState('')
+
+  // Exportação interna, importação em massa .xlsx e fila de triagem
+  const [exportandoFormato, setExportandoFormato] = useState('')
+  const [mensagemRelatorio, setMensagemRelatorio] = useState('')
+  const [previsaoImportacao, setPrevisaoImportacao] = useState(null)
+  const [itensTriagemBases, setItensTriagemBases] = useState([])
+  const [importandoMassa, setImportandoMassa] = useState(false)
 
   const isMaster = Boolean(perfil?.is_platform_owner)
   const cargoUpper = String(perfil?.cargo || perfil?.role || '').toUpperCase()
@@ -89,6 +129,14 @@ export default function PainelBases({ perfil }) {
     return cargoUpper.includes('COORD') || cargoUpper.includes('GEST') || cargoUpper.includes('ADMIN')
   }, [isMaster, cargoUpper])
 
+  const instituicaoContextoBasesId = useMemo(
+    () =>
+      isMaster
+        ? form.instituicao_id || instituicoes[0]?.id || null
+        : perfil?.instituicao_id || null,
+    [isMaster, form.instituicao_id, instituicoes, perfil?.instituicao_id]
+  )
+
   const instituicoesDisponiveis = useMemo(() => {
     if (isMaster) return instituicoes
     if (perfil?.instituicao_id) {
@@ -96,6 +144,24 @@ export default function PainelBases({ perfil }) {
     }
     return []
   }, [isMaster, instituicoes, perfil?.instituicao_id])
+
+  const opcoesInstituicoesTriagem = useMemo(
+    () =>
+      instituicoesDisponiveis.map((inst) => ({
+        id: inst.id,
+        rotulo: (inst.sigla ? `${inst.sigla} - ` : '') + String(inst.nome || '').toUpperCase(),
+      })),
+    [instituicoesDisponiveis]
+  )
+
+  const opcoesRegionaisTriagem = useMemo(
+    () =>
+      regionais.map((reg) => ({
+        id: reg.id,
+        rotulo: formatarRegionalBase(reg),
+      })),
+    [regionais]
+  )
 
   const regionaisDaUf = useMemo(() => {
     const ufAtual = String(form.uf || '').trim().toUpperCase()
@@ -414,7 +480,7 @@ export default function PainelBases({ perfil }) {
       if (error) {
         setErro(`Erro ao atualizar Base Operacional: ${error.message}`)
       } else {
-        await registrarAlteracoesEmLote({
+        const resAud = await registrarAlteracoesEmLote({
           perfil,
           tabela: 'bases_operacionais',
           registroId: editandoId,
@@ -435,6 +501,9 @@ export default function PainelBases({ perfil }) {
             'ativa',
           ],
         })
+        if (!resAud.ok) {
+          setErro('Base atualizada, mas houve falha parcial na gravação da auditoria.')
+        }
         cancelarEdicao()
         carregarDados()
       }
@@ -469,31 +538,39 @@ export default function PainelBases({ perfil }) {
   }
 
   async function handleAlternarAtiva(base) {
-    if (!podeGerirBases) return
-    const novoAtivo = !(base.ativa !== false)
-    const { error } = await supabase
-      .from('bases_operacionais')
-      .update({
-        ativa: novoAtivo,
-        atualizado_em: new Date().toISOString(),
+    if (!podeGerirBases || alternandoId === base.id) return
+    setAlternandoId(base.id)
+    try {
+      const novoAtivo = !(base.ativa !== false)
+      const { error } = await supabase
+        .from('bases_operacionais')
+        .update({
+          ativa: novoAtivo,
+          atualizado_em: new Date().toISOString(),
+        })
+        .eq('id', base.id)
+
+      if (error) {
+        alert(`Não foi possível alterar status da Base: ${error.message}`)
+        return
+      }
+
+      const resAud = await registrarAuditoria({
+        perfil,
+        tabela: 'bases_operacionais',
+        registroId: base.id,
+        acao: 'EDICAO',
+        campo: 'ativa',
+        valorAnterior: String(base.ativa !== false),
+        valorNovo: String(novoAtivo),
       })
-      .eq('id', base.id)
-
-    if (error) {
-      alert(`Não foi possível alterar status da Base: ${error.message}`)
-      return
+      if (!resAud.ok) {
+        alert('Status da base alterado, mas houve falha na gravação da auditoria.')
+      }
+      carregarDados()
+    } finally {
+      setAlternandoId(null)
     }
-
-    await registrarAuditoria({
-      perfil,
-      tabela: 'bases_operacionais',
-      registroId: base.id,
-      acao: 'EDICAO',
-      campo: 'ativa',
-      valorAnterior: String(base.ativa !== false),
-      valorNovo: String(novoAtivo),
-    })
-    carregarDados()
   }
 
   const basesFiltradas = useMemo(() => {
@@ -510,11 +587,15 @@ export default function PainelBases({ perfil }) {
       const instNome = (mapaInstituicoes[b.instituicao_id] || '').toUpperCase()
       const regNome = (mapaRegionais[b.regional_saude_id] || '').toUpperCase()
       const ativa = b.ativa !== false
+      const dataBaseIso = extrairChaveDataIsoBase(b)
 
       if (filtroUf && uf !== filtroUf) return false
       if (filtroRegional && regNome !== filtroRegional) return false
       if (filtroStatus === 'ATIVAS' && !ativa) return false
       if (filtroStatus === 'INATIVAS' && ativa) return false
+      if (dataUnica && dataBaseIso !== dataUnica) return false
+      if (dataInicio && (!dataBaseIso || dataBaseIso < dataInicio)) return false
+      if (dataFim && (!dataBaseIso || dataBaseIso > dataFim)) return false
 
       if (termo) {
         const bate =
@@ -532,7 +613,183 @@ export default function PainelBases({ perfil }) {
       }
       return true
     })
-  }, [bases, buscaTexto, filtroUf, filtroRegional, filtroStatus, mapaInstituicoes, mapaRegionais])
+  }, [
+    bases,
+    buscaTexto,
+    filtroUf,
+    filtroRegional,
+    filtroStatus,
+    dataUnica,
+    dataInicio,
+    dataFim,
+    mapaInstituicoes,
+    mapaRegionais,
+  ])
+
+  const filtrosResumoBases = useMemo(() => {
+    const partes = []
+    if (buscaTexto.trim()) partes.push(`Busca="${buscaTexto.trim()}"`)
+    if (filtroUf) partes.push(`UF=${filtroUf}`)
+    if (filtroRegional) partes.push(`Regional=${filtroRegional}`)
+    if (filtroStatus !== 'TODAS') partes.push(`Status=${filtroStatus}`)
+    if (dataUnica) partes.push(`Data=${dataUnica}`)
+    if (dataInicio || dataFim) partes.push(`Período=${dataInicio || 'Início'} a ${dataFim || 'Fim'}`)
+    return partes.length > 0 ? partes.join(' | ') : 'TODAS AS BASES'
+  }, [buscaTexto, filtroUf, filtroRegional, filtroStatus, dataUnica, dataInicio, dataFim])
+
+  const colunasRelatorioBases = useMemo(
+    () => [
+      { chave: 'nome', rotulo: 'Nome da Base' },
+      { chave: 'instituicao', rotulo: 'Instituição' },
+      { chave: 'regional', rotulo: 'Regional de Saúde' },
+      { chave: 'cidade_uf', rotulo: 'Cidade / UF' },
+      { chave: 'endereco', rotulo: 'Endereço' },
+      { chave: 'central_regulacao', rotulo: 'Central de Regulação' },
+      { chave: 'sede', rotulo: 'Sede / Núcleo' },
+      { chave: 'geo', rotulo: 'Latitude / Longitude' },
+      { chave: 'viaturas', rotulo: 'Viaturas' },
+      { chave: 'ativa', rotulo: 'Ativa' },
+    ],
+    []
+  )
+
+  const linhasRelatorioBases = useMemo(() => {
+    return basesFiltradas.map((b) => {
+      const temCoords = normalizarCoord(b.latitude) !== null && normalizarCoord(b.longitude) !== null
+      return {
+        nome: b.nome || '—',
+        instituicao: mapaInstituicoes[b.instituicao_id] || '—',
+        regional: mapaRegionais[b.regional_saude_id] || '—',
+        cidade_uf: [b.cidade, b.uf].filter(Boolean).join(' - ') || '—',
+        endereco: formatarEnderecoExibicao(b.logradouro, b.numero) || '—',
+        central_regulacao: b.central_regulacao || '—',
+        sede: b.sede || '—',
+        geo: temCoords ? `${Number(b.latitude).toFixed(6)}, ${Number(b.longitude).toFixed(6)}` : 'NÃO INFORMADA',
+        viaturas: String(contagemViaturasPorBase[b.id] || 0),
+        ativa: b.ativa !== false ? 'SIM' : 'NÃO',
+      }
+    })
+  }, [basesFiltradas, mapaInstituicoes, mapaRegionais, contagemViaturasPorBase])
+
+  async function handleExportarBases(formato) {
+    setMensagemRelatorio('')
+    setExportandoFormato(formato)
+    try {
+      const params = {
+        titulo: 'Relatório Interno de Bases Operacionais',
+        subtitulo: 'Cadastro geográfico e operacional de bases',
+        tabelaAuditoria: 'bases_operacionais',
+        nomeArquivoBase: 'relatorio-bases-qth',
+        nomeAba: 'Bases',
+        colunas: colunasRelatorioBases,
+        linhas: linhasRelatorioBases,
+        filtrosResumo: filtrosResumoBases,
+        perfil,
+      }
+      if (formato === 'CSV') await exportarRelatorioInternoCsv(params)
+      else if (formato === 'EXCEL') await exportarRelatorioInternoExcel(params)
+      else if (formato === 'WORD') await exportarRelatorioInternoWord(params)
+      else if (formato === 'PDF') await exportarRelatorioInternoPdfImpressao(params)
+      setMensagemRelatorio(`Relatório ${formato} exportado com ${linhasRelatorioBases.length} base(s).`)
+    } catch (err) {
+      setMensagemRelatorio(`Falha ao exportar ${formato}: ${err?.message || 'Erro inesperado'}`)
+    } finally {
+      setExportandoFormato('')
+    }
+  }
+
+  async function handleBaixarModeloBases() {
+    setMensagemRelatorio('')
+    try {
+      await baixarModeloXlsxImportacao({ escopo: 'bases', perfil })
+      setMensagemRelatorio('Planilha modelo (.xlsx) de Bases Operacionais baixada com restrições.')
+    } catch (err) {
+      setMensagemRelatorio(`Erro ao gerar modelo .xlsx: ${err?.message || 'Erro inesperado'}`)
+    }
+  }
+
+  async function handleSelecionarArquivoXlsxBases(e) {
+    const arquivo = e.target.files?.[0]
+    e.target.value = ''
+    if (!arquivo) return
+    setMensagemRelatorio('')
+    try {
+      const resultado = await lerEValidarArquivoXlsxMassa({ escopo: 'bases', arquivo })
+      setPrevisaoImportacao(resultado)
+      const itensFila = criarItensTriagemImportacao({
+        escopo: 'bases',
+        erros: resultado?.erros || [],
+        instituicaoIdContexto: instituicaoContextoBasesId,
+      })
+      setItensTriagemBases(itensFila)
+    } catch (err) {
+      setPrevisaoImportacao(null)
+      setItensTriagemBases([])
+      setMensagemRelatorio(`Erro ao ler planilha .xlsx: ${err?.message || 'Arquivo inválido'}`)
+    }
+  }
+
+  async function handleConfirmarImportacaoMassaBases() {
+    if (!previsaoImportacao || previsaoImportacao.validas.length === 0) return
+    const instPadraoId = isMaster
+      ? form.instituicao_id || instituicoes[0]?.id || null
+      : perfil?.instituicao_id || null
+
+    if (!instPadraoId) {
+      setMensagemRelatorio('Selecione ou vincule uma instituição antes de confirmar a importação.')
+      return
+    }
+
+    setImportandoMassa(true)
+    setMensagemRelatorio('')
+    let inseridas = 0
+    let falhas = 0
+
+    for (const item of previsaoImportacao.validas) {
+      const d = item.dados
+      const { data: baseCriada, error } = await supabase
+        .from('bases_operacionais')
+        .insert({
+          instituicao_id: instPadraoId,
+          regional_saude_id: form.regional_saude_id || null,
+          nome: d.nome,
+          uf: d.uf,
+          cidade: d.cidade,
+          central_regulacao: d.central_regulacao,
+          sede: d.sede,
+          cep: d.cep,
+          logradouro: d.logradouro,
+          numero: d.numero,
+          bairro: d.bairro,
+          latitude: d.latitude,
+          longitude: d.longitude,
+          ativa: d.ativa,
+          atualizado_em: new Date().toISOString(),
+        })
+        .select()
+        .single()
+
+      if (error) {
+        falhas += 1
+      } else {
+        inseridas += 1
+        await registrarAuditoria({
+          perfil,
+          tabela: 'bases_operacionais',
+          registroId: baseCriada?.id,
+          acao: 'IMPORTACAO_XLSX',
+          campo: 'BASE_OPERACIONAL',
+          valorNovo: `${d.nome} (${d.cidade} - ${d.uf})`,
+        })
+      }
+    }
+
+    setImportandoMassa(false)
+    setPrevisaoImportacao(null)
+    setItensTriagemBases([])
+    setMensagemRelatorio(`Importação concluída: ${inseridas} base(s) cadastrada(s)${falhas > 0 ? `, ${falhas} falha(s)` : ''}.`)
+    carregarDados()
+  }
 
   return (
     <div className="space-y-4">
@@ -782,7 +1039,7 @@ export default function PainelBases({ perfil }) {
         </form>
       )}
 
-      {/* Filtros e Listagem de Bases */}
+      {/* Filtros, Datas, Exportação e Importação .XLSX de Bases */}
       <div className="bg-qth-card border border-slate-700/70 rounded-xl p-3.5 space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
           <div className="relative">
@@ -832,6 +1089,176 @@ export default function PainelBases({ perfil }) {
             <option value="INATIVAS">SOMENTE INATIVAS</option>
           </select>
         </div>
+
+        <div className="flex flex-wrap items-center gap-3 bg-qth-bg/65 border border-slate-700/70 rounded-lg px-3 py-2 text-xs">
+          <span className="text-[10px] font-extrabold text-sky-300 uppercase flex items-center gap-1">
+            <Calendar className="w-3.5 h-3.5" />
+            Data / Período:
+          </span>
+          <label className="flex items-center gap-1.5 text-[11px] text-slate-300 font-semibold">
+            <span>Data única:</span>
+            <input
+              type="date"
+              value={dataUnica}
+              onChange={(e) => setDataUnica(e.target.value)}
+              className="bg-qth-card border border-slate-600 rounded-lg px-2 py-1 text-[11px] text-white focus:outline-none focus:border-qth-orange"
+            />
+          </label>
+          <label className="flex items-center gap-1.5 text-[11px] text-slate-300 font-semibold">
+            <span>De:</span>
+            <input
+              type="date"
+              value={dataInicio}
+              onChange={(e) => setDataInicio(e.target.value)}
+              className="bg-qth-card border border-slate-600 rounded-lg px-2 py-1 text-[11px] text-white focus:outline-none focus:border-qth-orange"
+            />
+          </label>
+          <label className="flex items-center gap-1.5 text-[11px] text-slate-300 font-semibold">
+            <span>Até:</span>
+            <input
+              type="date"
+              value={dataFim}
+              onChange={(e) => setDataFim(e.target.value)}
+              className="bg-qth-card border border-slate-600 rounded-lg px-2 py-1 text-[11px] text-white focus:outline-none focus:border-qth-orange"
+            />
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-700/60">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10px] font-extrabold text-slate-300 uppercase flex items-center gap-1 mr-1">
+              <Download className="w-3.5 h-3.5 text-qth-orange" />
+              Exportar ({linhasRelatorioBases.length}):
+            </span>
+            <button
+              type="button"
+              disabled={Boolean(exportandoFormato)}
+              onClick={() => handleExportarBases('CSV')}
+              className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <FileText className="w-3.5 h-3.5 text-sky-300" />
+              CSV
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(exportandoFormato)}
+              onClick={() => handleExportarBases('EXCEL')}
+              className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-300" />
+              EXCEL
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(exportandoFormato)}
+              onClick={() => handleExportarBases('WORD')}
+              className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <FileText className="w-3.5 h-3.5 text-blue-300" />
+              WORD
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(exportandoFormato)}
+              onClick={() => handleExportarBases('PDF')}
+              className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <Printer className="w-3.5 h-3.5 text-amber-300" />
+              PDF / IMPRIMIR
+            </button>
+          </div>
+
+          {podeGerirBases && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleBaixarModeloBases}
+                className="bg-sky-950/70 hover:bg-sky-900 text-sky-200 border border-sky-500/40 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                BAIXAR MODELO .XLSX
+              </button>
+              <label className="bg-emerald-950/70 hover:bg-emerald-900 text-emerald-200 border border-emerald-500/40 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer">
+                <Upload className="w-3.5 h-3.5" />
+                IMPORTAR .XLSX
+                <input
+                  type="file"
+                  accept=".xlsx"
+                  onChange={handleSelecionarArquivoXlsxBases}
+                  className="hidden"
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        {mensagemRelatorio && (
+          <div className="text-[11px] font-semibold text-sky-200 bg-slate-900/70 border border-slate-700 rounded-lg px-2.5 py-1.5">
+            {mensagemRelatorio}
+          </div>
+        )}
+
+        {previsaoImportacao && (
+          <div className="bg-slate-900/90 border border-slate-600 rounded-xl p-3 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-extrabold text-white uppercase">
+                Prévia de Importação (.XLSX): {previsaoImportacao.validas.length} válida(s) •{' '}
+                <span className="text-red-400">{previsaoImportacao.erros.length} com erro</span>
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrevisaoImportacao(null)
+                    setItensTriagemBases([])
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-slate-700 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  DESCARTAR
+                </button>
+                <button
+                  type="button"
+                  disabled={importandoMassa || previsaoImportacao.validas.length === 0}
+                  onClick={handleConfirmarImportacaoMassaBases}
+                  className="px-3 py-1 rounded-lg bg-qth-green hover:bg-green-700 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  {importandoMassa
+                    ? 'IMPORTANDO...'
+                    : `CONFIRMAR CADASTRO (${previsaoImportacao.validas.length})`}
+                </button>
+              </div>
+            </div>
+
+            {previsaoImportacao.erros.length > 0 && (
+              <div className="max-h-28 overflow-y-auto bg-red-950/30 border border-red-500/40 rounded-lg p-2 space-y-1 text-[11px] text-red-200">
+                {previsaoImportacao.erros.map((er) => (
+                  <div key={er.linha}>
+                    <strong>Linha {er.linha}:</strong> {er.motivos.join(' ; ')}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {itensTriagemBases.length > 0 && (
+          <TriagemImportacaoMassa
+            escopo="bases"
+            itens={itensTriagemBases}
+            perfil={perfil}
+            instituicaoIdContexto={instituicaoContextoBasesId}
+            opcoesInstituicoes={opcoesInstituicoesTriagem}
+            opcoesRegionais={opcoesRegionaisTriagem}
+            onAlterarItens={setItensTriagemBases}
+            onItemSalvo={({ item, restantes }) => {
+              carregarDados()
+              setMensagemRelatorio(
+                `Linha ${item?.linha} da base salva no banco (${restantes} pendente(s) na triagem).`
+              )
+            }}
+            onFechar={() => setItensTriagemBases([])}
+          />
+        )}
       </div>
 
       {carregando ? (
@@ -931,8 +1358,9 @@ export default function PainelBases({ perfil }) {
 
                     <button
                       type="button"
+                      disabled={alternandoId === base.id}
                       onClick={() => handleAlternarAtiva(base)}
-                      className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                      className={`p-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-50 ${
                         ativa
                           ? 'bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-black'
                           : 'bg-qth-green/20 hover:bg-qth-green text-green-300 hover:text-white'

@@ -24,6 +24,14 @@ const FUNCOES_VTR = [
     'COORDENACAO',
 ]
 
+function avaliarExibicaoConselho(cargo, funcaoVtr) {
+    const c = String(cargo || '').trim().toUpperCase()
+    const f = String(funcaoVtr || '').trim().toUpperCase()
+    const mostrarCrm = c === 'MEDICO REGULADOR' || f === 'MEDICO'
+    const mostrarCoren = f === 'ENFERMEIRO' || f === 'TECNICO' || c === 'TARM'
+    return { mostrarCrm, mostrarCoren }
+}
+
 export default function PainelPerfil({ perfil, sessionEmail, onPerfilAtualizado }) {
     const cargoAtual = (perfil?.cargo || '').toUpperCase()
     const podeEditarDados = cargoAtual === 'GESTOR' || cargoAtual === 'COORDENADOR'
@@ -40,6 +48,10 @@ export default function PainelPerfil({ perfil, sessionEmail, onPerfilAtualizado 
         matricula: (perfil?.matricula || '').toUpperCase(),
         cargo: cargoAtual,
         funcao_vtr: (perfil?.funcao_vtr || '').toUpperCase(),
+        crm_numero: (perfil?.crm_numero || '').toUpperCase(),
+        crm_uf: (perfil?.crm_uf || '').toUpperCase(),
+        coren_numero: (perfil?.coren_numero || '').toUpperCase(),
+        coren_uf: (perfil?.coren_uf || '').toUpperCase(),
         base: (perfil?.base || '').toUpperCase(),
         municipio_lotacao: (perfil?.municipio_lotacao || '').toUpperCase(),
         viatura_atual_id: perfil?.viatura_atual_id || '',
@@ -70,6 +82,23 @@ export default function PainelPerfil({ perfil, sessionEmail, onPerfilAtualizado 
     }, [])
 
     useEffect(() => {
+        setForm({
+            nome_completo: (perfil?.nome_completo || '').toUpperCase(),
+            cpf: perfil?.cpf || '',
+            matricula: (perfil?.matricula || '').toUpperCase(),
+            cargo: (perfil?.cargo || '').toUpperCase(),
+            funcao_vtr: (perfil?.funcao_vtr || '').toUpperCase(),
+            crm_numero: (perfil?.crm_numero || '').toUpperCase(),
+            crm_uf: (perfil?.crm_uf || '').toUpperCase(),
+            coren_numero: (perfil?.coren_numero || '').toUpperCase(),
+            coren_uf: (perfil?.coren_uf || '').toUpperCase(),
+            base: (perfil?.base || '').toUpperCase(),
+            municipio_lotacao: (perfil?.municipio_lotacao || '').toUpperCase(),
+            viatura_atual_id: perfil?.viatura_atual_id || '',
+        })
+    }, [perfil])
+
+    useEffect(() => {
         Promise.all([
             supabase.from('viaturas').select('id, prefixo').order('prefixo', { ascending: true }),
             supabase.from('perfis').select('base'),
@@ -96,56 +125,69 @@ export default function PainelPerfil({ perfil, sessionEmail, onPerfilAtualizado 
         return encontrada ? encontrada.prefixo.toUpperCase() : ''
     }, [viaturas, form.viatura_atual_id])
 
+    const { mostrarCrm, mostrarCoren } = useMemo(
+        () => avaliarExibicaoConselho(form.cargo, form.funcao_vtr),
+        [form.cargo, form.funcao_vtr]
+    )
+
     async function handleSalvarDados(e) {
         e.preventDefault()
-        if (!podeEditarDados) return
+        if (!podeEditarDados || salvandoDados) return
         setMsgDados({ tipo: '', texto: '' })
         setSalvandoDados(true)
 
-        const payload = {
-            nome_completo: form.nome_completo.trim().toUpperCase(),
-            cpf: form.cpf.replace(/\D/g, '') || null,
-            matricula: form.matricula.trim().toUpperCase() || null,
-            cargo: form.cargo.trim().toUpperCase(),
-            funcao_vtr: form.funcao_vtr.trim().toUpperCase() || null,
-            base: form.base.trim().toUpperCase(),
-            municipio_lotacao: form.municipio_lotacao.trim().toUpperCase(),
-            viatura_atual_id: form.viatura_atual_id || null,
-        }
+        try {
+            const payload = {
+                nome_completo: form.nome_completo.trim().toUpperCase(),
+                cpf: form.cpf.replace(/\D/g, '') || null,
+                matricula: form.matricula.trim().toUpperCase() || null,
+                cargo: form.cargo.trim().toUpperCase(),
+                funcao_vtr: form.funcao_vtr.trim().toUpperCase() || null,
+                base: form.base.trim().toUpperCase(),
+                municipio_lotacao: form.municipio_lotacao.trim().toUpperCase(),
+                viatura_atual_id: form.viatura_atual_id || null,
+            }
 
-        const { error } = await supabase
-            .from('perfis')
-            .update(payload)
-            .eq('id', perfil.id)
+            const { error } = await supabase
+                .from('perfis')
+                .update(payload)
+                .eq('id', perfil.id)
 
-        if (error) {
-            setMsgDados({ tipo: 'erro', texto: `Erro ao salvar: ${error.message}` })
-        } else {
-            await registrarAlteracoesEmLote({
-                perfil,
-                tabela: 'perfis',
-                registroId: perfil.id,
-                anterior: perfil,
-                novo: payload,
-                campos: [
-                    'nome_completo',
-                    'cpf',
-                    'matricula',
-                    'cargo',
-                    'funcao_vtr',
-                    'base',
-                    'municipio_lotacao',
-                    'viatura_atual_id',
-                ],
-            })
-            setMsgDados({ tipo: 'ok', texto: 'Dados do perfil atualizados com sucesso.' })
-            onPerfilAtualizado()
+            if (error) {
+                setMsgDados({ tipo: 'erro', texto: `Erro ao salvar: ${error.message}` })
+            } else {
+                const resAud = await registrarAlteracoesEmLote({
+                    perfil,
+                    tabela: 'perfis',
+                    registroId: perfil.id,
+                    anterior: perfil,
+                    novo: payload,
+                    campos: [
+                        'nome_completo',
+                        'cpf',
+                        'matricula',
+                        'cargo',
+                        'funcao_vtr',
+                        'base',
+                        'municipio_lotacao',
+                        'viatura_atual_id',
+                    ],
+                })
+                if (!resAud.ok) {
+                    setMsgDados({ tipo: 'erro', texto: 'Dados salvos, mas houve falha na gravação da auditoria.' })
+                } else {
+                    setMsgDados({ tipo: 'ok', texto: 'Dados do perfil atualizados com sucesso.' })
+                }
+                onPerfilAtualizado()
+            }
+        } finally {
+            setSalvandoDados(false)
         }
-        setSalvandoDados(false)
     }
 
     async function handleAlterarEmail(e) {
         e.preventDefault()
+        if (salvandoEmail) return
         setMsgEmail({ tipo: '', texto: '' })
 
         const e1 = novoEmail.trim().toLowerCase()
@@ -157,37 +199,44 @@ export default function PainelPerfil({ perfil, sessionEmail, onPerfilAtualizado 
         }
 
         setSalvandoEmail(true)
-        const { error: rpcErr } = await supabase.rpc('atualizar_meu_email', {
-            p_novo_email: e1,
-        })
+        try {
+            const { error: rpcErr } = await supabase.rpc('atualizar_meu_email', {
+                p_novo_email: e1,
+            })
 
-        if (rpcErr) {
-            setMsgEmail({ tipo: 'erro', texto: `Erro ao alterar e-mail: ${rpcErr.message}` })
+            if (rpcErr) {
+                setMsgEmail({ tipo: 'erro', texto: `Erro ao alterar e-mail: ${rpcErr.message}` })
+                return
+            }
+
+            await supabase.auth.refreshSession()
+
+            const resAud = await registrarAuditoria({
+                perfil,
+                tabela: 'perfis',
+                registroId: perfil.id,
+                acao: 'EDICAO',
+                campo: 'email',
+                valorAnterior: perfil?.email || sessionEmail || '',
+                valorNovo: e1,
+            })
+
+            setNovoEmail('')
+            setConfirmaEmail('')
+            if (!resAud.ok) {
+                setMsgEmail({ tipo: 'erro', texto: 'E-mail atualizado, mas houve falha na gravação da auditoria.' })
+            } else {
+                setMsgEmail({ tipo: 'ok', texto: 'E-mail atualizado com sucesso.' })
+            }
+            onPerfilAtualizado()
+        } finally {
             setSalvandoEmail(false)
-            return
         }
-
-        await supabase.auth.refreshSession()
-
-        await registrarAuditoria({
-            perfil,
-            tabela: 'perfis',
-            registroId: perfil.id,
-            acao: 'EDICAO',
-            campo: 'email',
-            valorAnterior: perfil?.email || sessionEmail || '',
-            valorNovo: e1,
-        })
-
-        setNovoEmail('')
-        setConfirmaEmail('')
-        setMsgEmail({ tipo: 'ok', texto: 'E-mail atualizado com sucesso.' })
-        onPerfilAtualizado()
-        setSalvandoEmail(false)
     }
 
     async function handleAlterarSenha(e) {
         e.preventDefault()
+        if (salvandoSenha) return
         setMsgSenha({ tipo: '', texto: '' })
 
         if (novaSenha.length < 6) {
@@ -200,38 +249,43 @@ export default function PainelPerfil({ perfil, sessionEmail, onPerfilAtualizado 
         }
 
         setSalvandoSenha(true)
-
-        const emailParaValidar = sessionEmail || perfil?.email
-        const { error: checkErr } = await supabase.auth.signInWithPassword({
-            email: emailParaValidar,
-            password: senhaAtual,
-        })
-
-        if (checkErr) {
-            setMsgSenha({ tipo: 'erro', texto: 'A senha atual informada está incorreta.' })
-            setSalvandoSenha(false)
-            return
-        }
-
-        const { error: updateErr } = await supabase.auth.updateUser({ password: novaSenha })
-        if (updateErr) {
-            setMsgSenha({ tipo: 'erro', texto: `Erro ao alterar senha: ${updateErr.message}` })
-        } else {
-            await registrarAuditoria({
-                perfil,
-                tabela: 'perfis',
-                registroId: perfil.id,
-                acao: 'EDICAO',
-                campo: 'SENHA',
-                valorAnterior: '***',
-                valorNovo: 'ALTERADA_PELO_USUARIO',
+        try {
+            const emailParaValidar = sessionEmail || perfil?.email
+            const { error: checkErr } = await supabase.auth.signInWithPassword({
+                email: emailParaValidar,
+                password: senhaAtual,
             })
-            setSenhaAtual('')
-            setNovaSenha('')
-            setConfirmaSenha('')
-            setMsgSenha({ tipo: 'ok', texto: 'Senha alterada com sucesso.' })
+
+            if (checkErr) {
+                setMsgSenha({ tipo: 'erro', texto: 'A senha atual informada está incorreta.' })
+                return
+            }
+
+            const { error: updateErr } = await supabase.auth.updateUser({ password: novaSenha })
+            if (updateErr) {
+                setMsgSenha({ tipo: 'erro', texto: `Erro ao alterar senha: ${updateErr.message}` })
+            } else {
+                const resAud = await registrarAuditoria({
+                    perfil,
+                    tabela: 'perfis',
+                    registroId: perfil.id,
+                    acao: 'EDICAO',
+                    campo: 'SENHA',
+                    valorAnterior: '***',
+                    valorNovo: 'ALTERADA_PELO_USUARIO',
+                })
+                setSenhaAtual('')
+                setNovaSenha('')
+                setConfirmaSenha('')
+                if (!resAud.ok) {
+                    setMsgSenha({ tipo: 'erro', texto: 'Senha alterada, mas houve falha na gravação da auditoria.' })
+                } else {
+                    setMsgSenha({ tipo: 'ok', texto: 'Senha alterada com sucesso.' })
+                }
+            }
+        } finally {
+            setSalvandoSenha(false)
         }
-        setSalvandoSenha(false)
     }
 
     return (
@@ -312,6 +366,66 @@ export default function PainelPerfil({ perfil, sessionEmail, onPerfilAtualizado 
                         disabled={!podeEditarDados}
                         onChange={(val) => setForm({ ...form, funcao_vtr: val })}
                     />
+
+                    {mostrarCrm && (
+                        <>
+                            <div>
+                                <label className="block text-[11px] font-bold text-slate-300 mb-1 uppercase">
+                                    CRM (Somente Leitura)
+                                </label>
+                                <input
+                                    type="text"
+                                    readOnly
+                                    disabled
+                                    value={form.crm_numero || '—'}
+                                    className="w-full bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-slate-300 uppercase opacity-75 cursor-not-allowed"
+                                />
+                            </div>
+
+                            <div>
+                                <label className="block text-[11px] font-bold text-slate-300 mb-1 uppercase">
+                                    UF CRM (Somente Leitura)
+                                </label>
+                                <input
+                                    type="text"
+                                    readOnly
+                                    disabled
+                                    value={form.crm_uf || '—'}
+                                    className="w-full bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-slate-300 uppercase opacity-75 cursor-not-allowed"
+                                />
+                            </div>
+                        </>
+                    )}
+
+                    {mostrarCoren && (
+                        <>
+                            <div>
+                                <label className="block text-[11px] font-bold text-slate-300 mb-1 uppercase">
+                                    COREN (Somente Leitura)
+                                </label>
+                                <input
+                                    type="text"
+                                    readOnly
+                                    disabled
+                                    value={form.coren_numero || '—'}
+                                    className="w-full bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-slate-300 uppercase opacity-75 cursor-not-allowed"
+                                />
+                            </div>
+
+                            <div>
+                                <label className="block text-[11px] font-bold text-slate-300 mb-1 uppercase">
+                                    UF COREN (Somente Leitura)
+                                </label>
+                                <input
+                                    type="text"
+                                    readOnly
+                                    disabled
+                                    value={form.coren_uf || '—'}
+                                    className="w-full bg-qth-bg/80 border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-slate-300 uppercase opacity-75 cursor-not-allowed"
+                                />
+                            </div>
+                        </>
+                    )}
 
                     <SelectPesquisavel
                         label="Base"

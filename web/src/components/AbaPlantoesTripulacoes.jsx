@@ -1,6 +1,12 @@
 import { useEffect, useState, useMemo } from 'react'
 import { supabase } from '../lib/supabase'
 import { registrarAuditoria } from '../lib/auditoria'
+import {
+  exportarRelatorioInternoCsv,
+  exportarRelatorioInternoExcel,
+  exportarRelatorioInternoWord,
+  exportarRelatorioInternoPdfImpressao,
+} from '../utils/exportadoresRelatoriosInternos'
 import SelectPesquisavel from './SelectPesquisavel'
 import {
   Users,
@@ -13,6 +19,13 @@ import {
   Plus,
   Clock,
   Building2,
+  Search,
+  RotateCcw,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  Printer,
+  Calendar,
 } from 'lucide-react'
 
 function obterDataHojeIso() {
@@ -113,6 +126,17 @@ function extrairListaTripulacao(trip, chavePlural, chaveSingular) {
   return normalizarListaNomes(trip?.[chaveSingular])
 }
 
+function extrairChaveDataIsoPlantao(pl) {
+  const raw = pl?.iniciado_em || pl?.atualizado_em || pl?.criado_em || ''
+  if (!raw) return ''
+  const dt = new Date(raw)
+  if (Number.isNaN(dt.getTime())) return String(raw).slice(0, 10)
+  const yyyy = dt.getFullYear()
+  const mm = String(dt.getMonth() + 1).padStart(2, '0')
+  const dd = String(dt.getDate()).padStart(2, '0')
+  return `${yyyy}-${mm}-${dd}`
+}
+
 export default function AbaPlantoesTripulacoes({
   perfil,
   viaturas = [],
@@ -163,6 +187,15 @@ export default function AbaPlantoesTripulacoes({
   const [alunoEditCandidato, setAlunoEditCandidato] = useState('')
   const [justificativaTroca, setJustificativaTroca] = useState('')
   const [gerarNovoPin, setGerarNovoPin] = useState(false)
+
+  // Filtros múltiplos, data única, intervalo entre datas e exportação interna
+  const [buscaPlantao, setBuscaPlantao] = useState('')
+  const [filtroPrefixoPlantao, setFiltroPrefixoPlantao] = useState('')
+  const [filtroOrigemPlantao, setFiltroOrigemPlantao] = useState('TODAS')
+  const [filtroDataUnica, setFiltroDataUnica] = useState('')
+  const [filtroDataInicio, setFiltroDataInicio] = useState('')
+  const [filtroDataFim, setFiltroDataFim] = useState('')
+  const [exportandoFormato, setExportandoFormato] = useState('')
 
   const [salvando, setSalvando] = useState(false)
   const [erro, setErro] = useState('')
@@ -250,6 +283,179 @@ export default function AbaPlantoesTripulacoes({
       (a.prefixo || '').localeCompare(b.prefixo || '', 'pt-BR')
     )
   }, [plantoesLocais, plantoesAtivos])
+
+  const opcoesPrefixosPlantao = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          plantoesVisiveis
+            .map((pl) => String(pl.prefixo || '').trim().toUpperCase())
+            .filter(Boolean)
+        )
+      ).sort(),
+    [plantoesVisiveis]
+  )
+
+  const temFiltroPlantaoAtivo =
+    buscaPlantao.trim() !== '' ||
+    filtroPrefixoPlantao !== '' ||
+    filtroOrigemPlantao !== 'TODAS' ||
+    filtroDataUnica !== '' ||
+    filtroDataInicio !== '' ||
+    filtroDataFim !== ''
+
+  function limparFiltrosPlantoes() {
+    setBuscaPlantao('')
+    setFiltroPrefixoPlantao('')
+    setFiltroOrigemPlantao('TODAS')
+    setFiltroDataUnica('')
+    setFiltroDataInicio('')
+    setFiltroDataFim('')
+  }
+
+  const plantoesFiltrados = useMemo(() => {
+    const termo = buscaPlantao.trim().toUpperCase()
+    return plantoesVisiveis.filter((pl) => {
+      const pref = String(pl.prefixo || '').trim().toUpperCase()
+      const origem = String(pl.origem || 'APP_CONDUTOR').trim().toUpperCase()
+      const pin = String(pl.pin_acesso || '').trim().toUpperCase()
+      const turno = String(pl.turno_label || '').trim().toUpperCase()
+      const consorcio = String(mapaInstituicoes[pl.instituicao_id] || '').trim().toUpperCase()
+      const trip = pl.tripulacao || {}
+      const tripTexto = [
+        trip.condutor,
+        trip.medico,
+        trip.enfermeiro,
+        trip.tecnico,
+        ...extrairListaTripulacao(trip, 'estagios', 'estagio'),
+        ...extrairListaTripulacao(trip, 'alunos', 'aluno'),
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toUpperCase()
+      const dataIso = extrairChaveDataIsoPlantao(pl)
+
+      if (filtroPrefixoPlantao && pref !== filtroPrefixoPlantao) return false
+      if (filtroOrigemPlantao !== 'TODAS' && origem !== filtroOrigemPlantao) return false
+      if (filtroDataUnica && dataIso !== filtroDataUnica) return false
+      if (filtroDataInicio && (!dataIso || dataIso < filtroDataInicio)) return false
+      if (filtroDataFim && (!dataIso || dataIso > filtroDataFim)) return false
+
+      if (termo) {
+        const bate =
+          pref.includes(termo) ||
+          origem.includes(termo) ||
+          pin.includes(termo) ||
+          turno.includes(termo) ||
+          consorcio.includes(termo) ||
+          tripTexto.includes(termo)
+        if (!bate) return false
+      }
+
+      return true
+    })
+  }, [
+    plantoesVisiveis,
+    buscaPlantao,
+    filtroPrefixoPlantao,
+    filtroOrigemPlantao,
+    filtroDataUnica,
+    filtroDataInicio,
+    filtroDataFim,
+    mapaInstituicoes,
+  ])
+
+  const filtrosResumoPlantoes = useMemo(() => {
+    const partes = []
+    if (buscaPlantao.trim()) partes.push(`Busca="${buscaPlantao.trim()}"`)
+    if (filtroPrefixoPlantao) partes.push(`VTR=${filtroPrefixoPlantao}`)
+    if (filtroOrigemPlantao !== 'TODAS') partes.push(`Origem=${filtroOrigemPlantao}`)
+    if (filtroDataUnica) partes.push(`Data=${filtroDataUnica}`)
+    if (filtroDataInicio || filtroDataFim) partes.push(`Período=${filtroDataInicio || 'Início'} a ${filtroDataFim || 'Fim'}`)
+    return partes.length > 0 ? partes.join(' | ') : 'TODOS OS PLANTÕES ATIVOS'
+  }, [
+    buscaPlantao,
+    filtroPrefixoPlantao,
+    filtroOrigemPlantao,
+    filtroDataUnica,
+    filtroDataInicio,
+    filtroDataFim,
+  ])
+
+  const colunasRelatorioPlantoes = useMemo(
+    () => [
+      { chave: 'prefixo', rotulo: 'Viatura' },
+      { chave: 'consorcio', rotulo: 'Instituição' },
+      { chave: 'origem', rotulo: 'Origem' },
+      { chave: 'pin', rotulo: 'PIN' },
+      { chave: 'turno', rotulo: 'Janela / Turno' },
+      { chave: 'km_inicial', rotulo: 'KM Inicial' },
+      { chave: 'condutor', rotulo: 'Condutor' },
+      { chave: 'medico', rotulo: 'Médico' },
+      { chave: 'enfermeiro', rotulo: 'Enfermeiro' },
+      { chave: 'tecnico', rotulo: 'Técnico' },
+      { chave: 'estagios_alunos', rotulo: 'Estágios / Alunos' },
+      { chave: 'iniciado_em', rotulo: 'Iniciado Em' },
+    ],
+    []
+  )
+
+  const linhasRelatorioPlantoes = useMemo(() => {
+    return plantoesFiltrados.map((pl) => {
+      const trip = pl.tripulacao || {}
+      const estagiosLista = extrairListaTripulacao(trip, 'estagios', 'estagio')
+      const alunosLista = extrairListaTripulacao(trip, 'alunos', 'aluno')
+      const extras = [
+        estagiosLista.length > 0 ? `EST: ${estagiosLista.join(', ')}` : '',
+        alunosLista.length > 0 ? `ALU: ${alunosLista.join(', ')}` : '',
+      ]
+        .filter(Boolean)
+        .join(' | ')
+
+      return {
+        prefixo: (pl.prefixo || '—').toUpperCase(),
+        consorcio: (mapaInstituicoes[pl.instituicao_id] || '—').toUpperCase(),
+        origem: (pl.origem || 'APP_CONDUTOR').toUpperCase(),
+        pin: pl.pin_acesso || '—',
+        turno: pl.turno_label || '—',
+        km_inicial: pl.km_inicial || '—',
+        condutor: (trip.condutor || '—').toUpperCase(),
+        medico: (trip.medico || '—').toUpperCase(),
+        enfermeiro: (trip.enfermeiro || '—').toUpperCase(),
+        tecnico: (trip.tecnico || '—').toUpperCase(),
+        estagios_alunos: extras || '—',
+        iniciado_em: pl.iniciado_em ? new Date(pl.iniciado_em).toLocaleString('pt-BR') : '—',
+      }
+    })
+  }, [plantoesFiltrados, mapaInstituicoes])
+
+  async function handleExportarPlantoes(formato) {
+    setErro('')
+    setMensagem('')
+    setExportandoFormato(formato)
+    try {
+      const params = {
+        titulo: 'Relatório Interno de Plantões e Tripulações',
+        subtitulo: 'Escalas ativas, PINs de acesso e composições',
+        tabelaAuditoria: 'viatura_plantoes',
+        nomeArquivoBase: 'relatorio-plantoes-qth',
+        nomeAba: 'Plantões',
+        colunas: colunasRelatorioPlantoes,
+        linhas: linhasRelatorioPlantoes,
+        filtrosResumo: filtrosResumoPlantoes,
+        perfil,
+      }
+      if (formato === 'CSV') await exportarRelatorioInternoCsv(params)
+      else if (formato === 'EXCEL') await exportarRelatorioInternoExcel(params)
+      else if (formato === 'WORD') await exportarRelatorioInternoWord(params)
+      else if (formato === 'PDF') await exportarRelatorioInternoPdfImpressao(params)
+      setMensagem(`Relatório ${formato} exportado com ${linhasRelatorioPlantoes.length} plantão(ões).`)
+    } catch (err) {
+      setErro(`Falha ao exportar ${formato}: ${err?.message || 'Erro inesperado'}`)
+    } finally {
+      setExportandoFormato('')
+    }
+  }
 
   function handleChangeDataInicio(novaDataIni) {
     setDataInicio(novaDataIni)
@@ -341,7 +547,7 @@ export default function AbaPlantoesTripulacoes({
 
   async function handleRegistrarTrocaPlantao(e) {
     e.preventDefault()
-    if (!podeAcessar || !viaturaSelecionadaId) return
+    if (!podeAcessar || !viaturaSelecionadaId || salvando) return
     setErro('')
     setMensagem('')
 
@@ -385,7 +591,7 @@ export default function AbaPlantoesTripulacoes({
     if (rpcErr) {
       setErro(`Erro ao registrar troca de plantão: ${rpcErr.message}`)
     } else {
-      await registrarAuditoria({
+      const resAud = await registrarAuditoria({
         perfil,
         tabela: 'viatura_plantoes',
         registroId: data?.plantao_id || viaturaSelecionadaId,
@@ -393,6 +599,9 @@ export default function AbaPlantoesTripulacoes({
         campo: 'TROCA_PLANTAO_CENTRAL',
         valorNovo: `VTR ${vtr?.prefixo || ''} • JANELA: ${janelaDescricao || 'N/I'} • CONDUTOR: ${tripLimpa.condutor || '—'}`,
       })
+      if (!resAud.ok) {
+        setErro('Plantão registrado, mas houve falha na gravação da auditoria.')
+      }
       setMensagem(
         `Novo plantão registrado para ${vtr?.prefixo || 'VIATURA'} (PIN: ${data?.pin_acesso || '—'}).`
       )
@@ -432,7 +641,7 @@ export default function AbaPlantoesTripulacoes({
   }
 
   async function handleSalvarEdicaoTripulacao(pl) {
-    if (!podeAcessar || !pl) return
+    if (!podeAcessar || !pl || salvando) return
     if (!justificativaTroca.trim()) {
       setErro('Informe a justificativa para editar/incluir tripulação no plantão ativo.')
       return
@@ -459,7 +668,7 @@ export default function AbaPlantoesTripulacoes({
     if (rpcErr) {
       setErro(`Erro ao atualizar tripulação: ${rpcErr.message}`)
     } else {
-      await registrarAuditoria({
+      const resAud = await registrarAuditoria({
         perfil,
         tabela: 'viatura_plantoes',
         registroId: pl.id,
@@ -467,6 +676,9 @@ export default function AbaPlantoesTripulacoes({
         campo: 'ALTERACAO_TRIPULACAO_PLANTAO',
         valorNovo: `VTR ${pl.prefixo} • JUSTIFICATIVA: ${justificativaTroca.trim()}`,
       })
+      if (!resAud.ok) {
+        setErro('Tripulação atualizada, mas houve falha na gravação da auditoria.')
+      }
       setMensagem(`Tripulação da ${pl.prefixo} atualizada com sucesso.`)
       setEditandoPlantaoId(null)
       setEstagioEditCandidato('')
@@ -781,20 +993,146 @@ export default function AbaPlantoesTripulacoes({
         </div>
       </form>
 
-      {/* Plantões Ativos e Edição de Tripulação */}
+      {/* Plantões Ativos, Filtros, Datas, Exportação e Edição de Tripulação */}
       <div className="space-y-2.5">
-        <h3 className="text-xs font-extrabold text-white uppercase flex items-center gap-1.5">
-          <Users className="w-3.5 h-3.5 text-qth-orange" />
-          Plantões e Tripulações Ativas ({plantoesVisiveis.length})
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xs font-extrabold text-white uppercase flex items-center gap-1.5">
+            <Users className="w-3.5 h-3.5 text-qth-orange" />
+            Plantões e Tripulações Ativas ({plantoesFiltrados.length} de {plantoesVisiveis.length})
+          </h3>
 
-        {plantoesVisiveis.length === 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={Boolean(exportandoFormato)}
+              onClick={() => handleExportarPlantoes('CSV')}
+              className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <FileText className="w-3.5 h-3.5 text-sky-300" />
+              CSV
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(exportandoFormato)}
+              onClick={() => handleExportarPlantoes('EXCEL')}
+              className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-300" />
+              EXCEL
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(exportandoFormato)}
+              onClick={() => handleExportarPlantoes('WORD')}
+              className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <FileText className="w-3.5 h-3.5 text-blue-300" />
+              WORD
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(exportandoFormato)}
+              onClick={() => handleExportarPlantoes('PDF')}
+              className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <Printer className="w-3.5 h-3.5 text-amber-300" />
+              PDF / IMPRIMIR
+            </button>
+          </div>
+        </div>
+
+        <div className="bg-qth-bg/70 border border-slate-700/80 rounded-xl p-3 space-y-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <div className="relative lg:col-span-2">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={buscaPlantao}
+                onChange={(e) => setBuscaPlantao(e.target.value.toUpperCase())}
+                placeholder="PESQUISAR VTR, TRIPULANTE, PIN, TURNO OU ORIGEM..."
+                className="w-full bg-qth-card border border-slate-600 rounded-lg pl-9 pr-3 py-2 text-xs font-semibold text-white placeholder-slate-500 uppercase focus:outline-none focus:border-qth-orange"
+              />
+            </div>
+
+            <select
+              value={filtroPrefixoPlantao}
+              onChange={(e) => setFiltroPrefixoPlantao(e.target.value)}
+              className="w-full bg-qth-card border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase focus:outline-none focus:border-qth-orange"
+            >
+              <option value="">TODAS AS VIATURAS</option>
+              {opcoesPrefixosPlantao.map((pref) => (
+                <option key={pref} value={pref}>
+                  {pref}
+                </option>
+              ))}
+            </select>
+
+            <div className="flex items-center gap-1.5">
+              <select
+                value={filtroOrigemPlantao}
+                onChange={(e) => setFiltroOrigemPlantao(e.target.value)}
+                className="flex-1 bg-qth-card border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase focus:outline-none focus:border-qth-orange"
+              >
+                <option value="TODAS">TODAS AS ORIGENS</option>
+                <option value="APP_CONDUTOR">APP_CONDUTOR</option>
+                <option value="RADIO_OPERADOR">RADIO_OPERADOR</option>
+              </select>
+
+              {temFiltroPlantaoAtivo && (
+                <button
+                  type="button"
+                  onClick={limparFiltrosPlantoes}
+                  className="bg-slate-800 hover:bg-slate-700 text-qth-orange border border-slate-600 p-2 rounded-lg text-xs cursor-pointer"
+                  title="Limpar filtros de plantão"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 text-xs pt-0.5">
+            <span className="text-[10px] font-extrabold text-sky-300 uppercase flex items-center gap-1">
+              <Calendar className="w-3.5 h-3.5" />
+              Data / Período:
+            </span>
+            <label className="flex items-center gap-1.5 text-[11px] text-slate-300 font-semibold">
+              <span>Data única:</span>
+              <input
+                type="date"
+                value={filtroDataUnica}
+                onChange={(e) => setFiltroDataUnica(e.target.value)}
+                className="bg-qth-card border border-slate-600 rounded-lg px-2 py-1 text-[11px] text-white focus:outline-none focus:border-qth-orange"
+              />
+            </label>
+            <label className="flex items-center gap-1.5 text-[11px] text-slate-300 font-semibold">
+              <span>De:</span>
+              <input
+                type="date"
+                value={filtroDataInicio}
+                onChange={(e) => setFiltroDataInicio(e.target.value)}
+                className="bg-qth-card border border-slate-600 rounded-lg px-2 py-1 text-[11px] text-white focus:outline-none focus:border-qth-orange"
+              />
+            </label>
+            <label className="flex items-center gap-1.5 text-[11px] text-slate-300 font-semibold">
+              <span>Até:</span>
+              <input
+                type="date"
+                value={filtroDataFim}
+                onChange={(e) => setFiltroDataFim(e.target.value)}
+                className="bg-qth-card border border-slate-600 rounded-lg px-2 py-1 text-[11px] text-white focus:outline-none focus:border-qth-orange"
+              />
+            </label>
+          </div>
+        </div>
+
+        {plantoesFiltrados.length === 0 ? (
           <p className="text-xs text-slate-400 bg-qth-bg/60 border border-slate-700 rounded-xl p-4 text-center">
-            Nenhum plantão ativo registrado no momento.
+            Nenhum plantão ativo encontrado com os filtros atuais.
           </p>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {plantoesVisiveis.map((pl) => {
+            {plantoesFiltrados.map((pl) => {
               const emEdicao = editandoPlantaoId === pl.id
               const trip = pl.tripulacao || {}
               const estagiosLista = extrairListaTripulacao(trip, 'estagios', 'estagio')

@@ -1,6 +1,12 @@
 import { useEffect, useState, useMemo, useRef, lazy, Suspense } from 'react'
 import { supabase } from '../lib/supabase'
 import { registrarAuditoria, registrarAlteracoesEmLote } from '../lib/auditoria'
+import {
+    exportarRelatorioInternoCsv,
+    exportarRelatorioInternoExcel,
+    exportarRelatorioInternoWord,
+    exportarRelatorioInternoPdfImpressao,
+} from '../utils/exportadoresRelatoriosInternos'
 import FiltroMultiSelecao from './FiltroMultiSelecao'
 import FormNovaOcorrencia from './FormNovaOcorrencia'
 import ModalOcorrencia from './ModalOcorrencia'
@@ -46,6 +52,11 @@ import {
     Navigation,
     Building2,
     Truck,
+    Download,
+    FileSpreadsheet,
+    FileText,
+    Printer,
+    Calendar,
 } from 'lucide-react'
 
 const AbaPlantoesTripulacoes = lazy(() => import('./AbaPlantoesTripulacoes'))
@@ -67,6 +78,103 @@ function isVtrOnlineApp(vtr) {
     const ts = new Date(vtr.ultimo_ping_em).getTime()
     if (Number.isNaN(ts)) return true
     return Date.now() - ts <= JANELA_PING_ONLINE_MS
+}
+
+function extrairChaveDataIsoOcorrencia(oc) {
+    const raw = oc?.atualizado_em || oc?.criado_em || ''
+    if (!raw) return ''
+    const dt = new Date(raw)
+    if (Number.isNaN(dt.getTime())) return String(raw).slice(0, 10)
+    const yyyy = dt.getFullYear()
+    const mm = String(dt.getMonth() + 1).padStart(2, '0')
+    const dd = String(dt.getDate()).padStart(2, '0')
+    return `${yyyy}-${mm}-${dd}`
+}
+
+function obterDataHojeIsoLocal() {
+    const dt = new Date()
+    const yyyy = dt.getFullYear()
+    const mm = String(dt.getMonth() + 1).padStart(2, '0')
+    const dd = String(dt.getDate()).padStart(2, '0')
+    return `${yyyy}-${mm}-${dd}`
+}
+
+function montarPayloadRegulacaoPreenchida(ocBase, regEstado, pacsCenaRaw) {
+    const pacsCena = normalizarPacientesVtr(pacsCenaRaw)
+    const primeiroPac = pacsCena.find((p) => {
+        const campos = [
+            p?.nome,
+            p?.idade,
+            p?.tipo_idade,
+            p?.sexo,
+            p?.cor_start,
+            p?.hipotese_diagnostica,
+            p?.destino,
+            p?.recurso_indicado,
+            p?.detalhamento,
+            p?.quadro_clinico,
+        ]
+        return campos.some((v) => String(v || '').trim() !== '')
+    }) || null
+
+    const updates = {}
+
+    const setSePreenchido = (chave, valor) => {
+        if (valor === undefined || valor === null) return
+        if (typeof valor === 'string') {
+            const limpo = valor.trim()
+            if (limpo !== '') updates[chave] = limpo
+            return
+        }
+        if (typeof valor === 'boolean') {
+            if (valor) updates[chave] = true
+            return
+        }
+        if (typeof valor === 'number') {
+            if (Number.isFinite(valor)) updates[chave] = valor
+        }
+    }
+
+    if (regEstado && typeof regEstado === 'object') {
+        setSePreenchido('prioridade', regEstado.prioridade ? String(regEstado.prioridade).toUpperCase() : '')
+        setSePreenchido('protocolo_imv', Boolean(regEstado.protocolo_imv))
+        setSePreenchido('apoio_policia', Boolean(regEstado.apoio_policia))
+        setSePreenchido('apoio_cobom_resgate', Boolean(regEstado.apoio_cobom_resgate))
+        setSePreenchido('classificacao_risco', regEstado.classificacao_risco ? String(regEstado.classificacao_risco).toUpperCase() : '')
+        setSePreenchido('hipotese_diagnostica', regEstado.hipotese_diagnostica ? String(regEstado.hipotese_diagnostica).toUpperCase() : '')
+        setSePreenchido('quadro_clinico', regEstado.quadro_clinico)
+        setSePreenchido('recurso_indicado', regEstado.recurso_indicado ? String(regEstado.recurso_indicado).toUpperCase() : '')
+        setSePreenchido('conduta_regulacao', regEstado.conduta_regulacao)
+        setSePreenchido('destino_instituicao', regEstado.destino_instituicao ? String(regEstado.destino_instituicao).toUpperCase() : '')
+        setSePreenchido('destino_uf', regEstado.destino_uf ? String(regEstado.destino_uf).toUpperCase() : '')
+        setSePreenchido('destino_cidade', regEstado.destino_cidade ? String(regEstado.destino_cidade).toUpperCase() : '')
+    }
+
+    if (pacsCena.length > 0) {
+        updates.pacientes_cena = pacsCena
+    }
+
+    if (primeiroPac) {
+        setSePreenchido('nome_paciente', primeiroPac.nome ? String(primeiroPac.nome).toUpperCase() : '')
+        setSePreenchido('idade_paciente', primeiroPac.idade)
+        setSePreenchido('tipo_idade_paciente', primeiroPac.tipo_idade ? String(primeiroPac.tipo_idade).toUpperCase() : '')
+        setSePreenchido('sexo_paciente', primeiroPac.sexo ? String(primeiroPac.sexo).toUpperCase() : '')
+        if (!updates.hipotese_diagnostica && primeiroPac.hipotese_diagnostica) {
+            setSePreenchido('hipotese_diagnostica', String(primeiroPac.hipotese_diagnostica).toUpperCase())
+        }
+        if (!updates.recurso_indicado && primeiroPac.recurso_indicado) {
+            setSePreenchido('recurso_indicado', String(primeiroPac.recurso_indicado).toUpperCase())
+        }
+        if (!updates.destino_instituicao && primeiroPac.destino) {
+            setSePreenchido('destino_instituicao', String(primeiroPac.destino).toUpperCase())
+        }
+        const detalhePac = primeiroPac.detalhamento || primeiroPac.quadro_clinico || ''
+        if (!updates.quadro_clinico && detalhePac && !(ocBase?.quadro_clinico || '').trim()) {
+            setSePreenchido('quadro_clinico', detalhePac)
+        }
+    }
+
+    return updates
 }
 
 export default function PainelCentral({ perfil }) {
@@ -145,6 +253,7 @@ export default function PainelCentral({ perfil }) {
 
     const [subAbaStatus, setSubAbaStatus] = useState('RESUMO_GERAL')
     const [chipsStatusGeral, setChipsStatusGeral] = useState([])
+    const [filtroHojeAbertas, setFiltroHojeAbertas] = useState(false)
 
     const rascunhoSalvo = useMemo(() => {
         try {
@@ -181,12 +290,17 @@ export default function PainelCentral({ perfil }) {
     }, [mostrarFormNova, formNova, chaveRascunhoNova])
 
     const [buscaTexto, setBuscaTexto] = useState('')
+    const [filtroDataUnica, setFiltroDataUnica] = useState('')
+    const [filtroDataInicio, setFiltroDataInicio] = useState('')
+    const [filtroDataFim, setFiltroDataFim] = useState('')
     const [filtroInstituicoes, setFiltroInstituicoes] = useState([])
     const [filtroPrioridades, setFiltroPrioridades] = useState([])
     const [filtroNaturezas, setFiltroNaturezas] = useState([])
     const [filtroMunicipios, setFiltroMunicipios] = useState([])
     const [filtroViaturas, setFiltroViaturas] = useState([])
     const [filtroImv, setFiltroImv] = useState([])
+    const [exportandoFormato, setExportandoFormato] = useState('')
+    const [mensagemRelatorioCentral, setMensagemRelatorioCentral] = useState('')
 
     const modalSalvo = useMemo(() => {
         try {
@@ -529,7 +643,7 @@ export default function PainelCentral({ perfil }) {
     }
 
     async function handleAlterarPrioridadeImediata(novaPrioridade) {
-        if (!ocorrenciaSelecionada) return
+        if (!ocorrenciaSelecionada || salvandoSecao) return
         const podeAlterar = podeCriarOuEditarTarm || podeEditarRegulador
         if (!podeAlterar) return
 
@@ -537,38 +651,43 @@ export default function PainelCentral({ perfil }) {
         setSalvandoSecao(true)
         setMensagemModal('')
 
-        const { error } = await supabase
-            .from('ocorrencias')
-            .update({
-                prioridade: prioLimpa,
-                atualizado_em: new Date().toISOString(),
-            })
-            .eq('id', ocorrenciaSelecionada.id)
+        try {
+            const { error } = await supabase
+                .from('ocorrencias')
+                .update({
+                    prioridade: prioLimpa,
+                    atualizado_em: new Date().toISOString(),
+                })
+                .eq('id', ocorrenciaSelecionada.id)
 
-        if (error) {
-            setMensagemModal(`Erro ao atualizar prioridade: ${error.message}`)
-        } else {
-            await registrarAlteracoesEmLote({
-                perfil,
-                tabela: 'ocorrencias',
-                registroId: ocorrenciaSelecionada.id,
-                anterior: ocorrenciaSelecionada,
-                novo: { prioridade: prioLimpa },
-                campos: ['prioridade'],
-            })
+            if (error) {
+                setMensagemModal(`Erro ao atualizar prioridade: ${error.message}`)
+            } else {
+                const resAud = await registrarAlteracoesEmLote({
+                    perfil,
+                    tabela: 'ocorrencias',
+                    registroId: ocorrenciaSelecionada.id,
+                    anterior: ocorrenciaSelecionada,
+                    novo: { prioridade: prioLimpa },
+                    campos: ['prioridade'],
+                })
+                if (!resAud.ok) {
+                    setMensagemModal('Prioridade alterada, mas houve falha na gravação da auditoria.')
+                }
 
-            setEditTarm((prev) => (prev ? { ...prev, prioridade: prioLimpa } : prev))
-            setEditRegulador((prev) => (prev ? { ...prev, prioridade: prioLimpa } : prev))
-            setOcorrencias((prev) =>
-                prev.map((o) =>
-                    o.id === ocorrenciaSelecionada.id ? { ...o, prioridade: prioLimpa } : o
+                setEditTarm((prev) => (prev ? { ...prev, prioridade: prioLimpa } : prev))
+                setEditRegulador((prev) => (prev ? { ...prev, prioridade: prioLimpa } : prev))
+                setOcorrencias((prev) =>
+                    prev.map((o) =>
+                        o.id === ocorrenciaSelecionada.id ? { ...o, prioridade: prioLimpa } : o
+                    )
                 )
-            )
-            setMensagemModal(`Prioridade da ocorrência alterada para ${prioLimpa}.`)
-            await carregarTudo({ silencioso: true })
+                setMensagemModal(`Prioridade da ocorrência alterada para ${prioLimpa}.`)
+                await carregarTudo({ silencioso: true })
+            }
+        } finally {
+            setSalvandoSecao(false)
         }
-
-        setSalvandoSecao(false)
     }
 
     function obterDraftVtr(emp) {
@@ -972,6 +1091,10 @@ export default function PainelCentral({ perfil }) {
 
     const temFiltroAtivo =
         buscaTexto.trim() !== '' ||
+        filtroHojeAbertas ||
+        filtroDataUnica !== '' ||
+        filtroDataInicio !== '' ||
+        filtroDataFim !== '' ||
         (subAbaStatus === 'RESUMO_GERAL' && chipsStatusGeral.length > 0) ||
         filtroInstituicoes.length > 0 ||
         filtroPrioridades.length > 0 ||
@@ -982,6 +1105,10 @@ export default function PainelCentral({ perfil }) {
 
     function limparFiltros() {
         setBuscaTexto('')
+        setFiltroHojeAbertas(false)
+        setFiltroDataUnica('')
+        setFiltroDataInicio('')
+        setFiltroDataFim('')
         setChipsStatusGeral([])
         setFiltroInstituicoes([])
         setFiltroPrioridades([])
@@ -993,6 +1120,7 @@ export default function PainelCentral({ perfil }) {
 
     const ocorrenciasFiltradas = useMemo(() => {
         const termo = buscaTexto.trim().toUpperCase()
+        const hojeIso = obterDataHojeIsoLocal()
 
         return ocorrencias.filter((oc) => {
             if (isMaster && filtroInstituicoes.length > 0) {
@@ -1001,7 +1129,19 @@ export default function PainelCentral({ perfil }) {
                 }
             }
 
+            const dataIso = extrairChaveDataIsoOcorrencia(oc)
             const st = (oc.status_ocorrencia || 'PENDENTE').toUpperCase()
+
+            if (filtroHojeAbertas) {
+                if (dataIso !== hojeIso || st === 'FINALIZADA' || st === 'CANCELADA') {
+                    return false
+                }
+            }
+
+            if (filtroDataUnica && dataIso !== filtroDataUnica) return false
+            if (filtroDataInicio && (!dataIso || dataIso < filtroDataInicio)) return false
+            if (filtroDataFim && (!dataIso || dataIso > filtroDataFim)) return false
+
             if (subAbaStatus !== 'RESUMO_GERAL' && st !== subAbaStatus) return false
             if (
                 subAbaStatus === 'RESUMO_GERAL' &&
@@ -1064,6 +1204,10 @@ export default function PainelCentral({ perfil }) {
         ocorrencias,
         isMaster,
         filtroInstituicoes,
+        filtroHojeAbertas,
+        filtroDataUnica,
+        filtroDataInicio,
+        filtroDataFim,
         mapaInstituicoes,
         subAbaStatus,
         chipsStatusGeral,
@@ -1075,6 +1219,114 @@ export default function PainelCentral({ perfil }) {
         buscaTexto,
         empenhosPorOcorrencia,
     ])
+
+    const filtrosResumoCentral = useMemo(() => {
+        const partes = [`Aba=${subAbaStatus}`]
+        if (filtroHojeAbertas) partes.push('HOJE (ABERTAS/EM ANDAMENTO)')
+        if (buscaTexto.trim()) partes.push(`Busca="${buscaTexto.trim()}"`)
+        if (filtroDataUnica) partes.push(`Data=${filtroDataUnica}`)
+        if (filtroDataInicio || filtroDataFim) partes.push(`Período=${filtroDataInicio || 'Início'} a ${filtroDataFim || 'Fim'}`)
+        if (subAbaStatus === 'RESUMO_GERAL' && chipsStatusGeral.length > 0) {
+            partes.push(`StatusChips=${chipsStatusGeral.join(', ')}`)
+        }
+        if (filtroInstituicoes.length > 0) {
+            const nomes = filtroInstituicoes.map((id) => mapaInstituicoes[id] || id)
+            partes.push(`Instituição=${nomes.join(', ')}`)
+        }
+        if (filtroPrioridades.length > 0) partes.push(`Prioridade=${filtroPrioridades.join(', ')}`)
+        if (filtroNaturezas.length > 0) partes.push(`Natureza=${filtroNaturezas.join(', ')}`)
+        if (filtroMunicipios.length > 0) partes.push(`Município=${filtroMunicipios.join(', ')}`)
+        if (filtroViaturas.length > 0) partes.push(`Viatura=${filtroViaturas.join(', ')}`)
+        if (filtroImv.length > 0) partes.push(`IMV=${filtroImv.join(', ')}`)
+        return partes.join(' | ')
+    }, [
+        subAbaStatus,
+        filtroHojeAbertas,
+        buscaTexto,
+        filtroDataUnica,
+        filtroDataInicio,
+        filtroDataFim,
+        chipsStatusGeral,
+        filtroInstituicoes,
+        mapaInstituicoes,
+        filtroPrioridades,
+        filtroNaturezas,
+        filtroMunicipios,
+        filtroViaturas,
+        filtroImv,
+    ])
+
+    const colunasRelatorioCentral = useMemo(
+        () => [
+            { chave: 'numero', rotulo: 'Nº Ocorrência' },
+            { chave: 'status', rotulo: 'Status' },
+            { chave: 'prioridade', rotulo: 'Prioridade' },
+            { chave: 'natureza', rotulo: 'Natureza' },
+            { chave: 'motivo', rotulo: 'Motivo' },
+            { chave: 'municipio', rotulo: 'Município' },
+            { chave: 'endereco', rotulo: 'Endereço / Local' },
+            { chave: 'vitimas', rotulo: 'Vítimas' },
+            { chave: 'viaturas', rotulo: 'Viaturas Empenhadas' },
+            { chave: 'codigos', rotulo: 'Códigos J / QTA' },
+        ],
+        []
+    )
+
+    const linhasRelatorioCentral = useMemo(() => {
+        return ocorrenciasFiltradas.map((oc) => {
+            const vtrsOc = empenhosPorOcorrencia.get(oc.id) || []
+            const vtrsFmt =
+                vtrsOc.length > 0
+                    ? vtrsOc
+                        .map((e) => `${e.prefixo} (${String(e.status_empenho || '').toUpperCase()})`)
+                        .join('; ')
+                    : 'NENHUMA'
+            const cods = [oc.codigo_j, oc.codigo_qta].filter(Boolean).join(' • ') || '—'
+            return {
+                numero: oc.numero_ocorrencia || 'S/N',
+                status: (oc.status_ocorrencia || 'PENDENTE').toUpperCase(),
+                prioridade: (oc.prioridade || 'MEDIA').toUpperCase(),
+                natureza: (oc.tipo_atendimento || 'PRIMÁRIO').toUpperCase(),
+                motivo: (oc.motivo || '—').toUpperCase(),
+                municipio: obterCidadePrincipal(oc) || '—',
+                endereco: formatarEnderecoOcorrencia(oc).toUpperCase(),
+                vitimas: String(Math.max(1, parseInt(oc.numero_vitimas, 10) || 1)),
+                viaturas: vtrsFmt,
+                codigos: cods,
+            }
+        })
+    }, [ocorrenciasFiltradas, empenhosPorOcorrencia])
+
+    async function handleExportarCentral(formato) {
+        setMensagemRelatorioCentral('')
+        setExportandoFormato(formato)
+        try {
+            const params = {
+                titulo: 'Relatório Interno da Central de Regulação e Despacho',
+                subtitulo: 'Ocorrências, empenhos de viaturas e filtros ativos',
+                tabelaAuditoria: 'ocorrencias',
+                nomeArquivoBase: 'relatorio-central-qth',
+                nomeAba: 'Ocorrências',
+                colunas: colunasRelatorioCentral,
+                linhas: linhasRelatorioCentral,
+                filtrosResumo: filtrosResumoCentral,
+                perfil,
+            }
+            if (formato === 'CSV') await exportarRelatorioInternoCsv(params)
+            else if (formato === 'EXCEL') await exportarRelatorioInternoExcel(params)
+            else if (formato === 'WORD') await exportarRelatorioInternoWord(params)
+            else if (formato === 'PDF') await exportarRelatorioInternoPdfImpressao(params)
+            setMensagemRelatorioCentral(
+                `Relatório ${formato} exportado com ${linhasRelatorioCentral.length} ocorrência(s).`
+            )
+        } catch (err) {
+            setMensagemRelatorioCentral(
+                `Falha ao exportar ${formato}: ${err?.message || 'Erro inesperado'}`
+            )
+        } finally {
+            setExportandoFormato('')
+        }
+    }
 
     const recursosOrdenadosMiniPainel = useMemo(() => {
         const base =
@@ -1199,7 +1451,7 @@ export default function PainelCentral({ perfil }) {
         if (error || !data) {
             setErroNova(`Erro ao criar ocorrência: ${error?.message || 'Verifique os dados.'}`)
         } else {
-            await registrarAuditoria({
+            const resAud = await registrarAuditoria({
                 perfil,
                 tabela: 'ocorrencias',
                 registroId: data.id,
@@ -1207,6 +1459,9 @@ export default function PainelCentral({ perfil }) {
                 campo: 'OCORRENCIA',
                 valorNovo: `Nº ${numeroLimpo} • ${vitimasQtd} VÍTIMA(S) • ${payload.tipo_atendimento} • MOTIVO: ${payload.motivo}`,
             })
+            if (!resAud.ok) {
+                setErroNova('Ocorrência criada, mas houve falha ao gravar auditoria.')
+            }
             setFormNova(criarFormInicialPerfil(perfil))
             setMostrarFormNova(false)
             try {
@@ -1247,96 +1502,102 @@ export default function PainelCentral({ perfil }) {
     }
 
     async function handleSalvarTarm() {
-        if (!podeCriarOuEditarTarm || !ocorrenciaSelecionada || !editTarm) return
+        if (!podeCriarOuEditarTarm || !ocorrenciaSelecionada || !editTarm || salvandoSecao) return
         setSalvandoSecao(true)
         setMensagemModal('')
 
-        const coordsParsed =
-            editTarm.latitude != null && editTarm.longitude != null
-                ? { lat: editTarm.latitude, lng: editTarm.longitude }
-                : extrairLatLngDeTexto(editTarm.coordenadas) ||
-                extrairLatLngDeTexto(editTarm.link_localizacao)
+        try {
+            const coordsParsed =
+                editTarm.latitude != null && editTarm.longitude != null
+                    ? { lat: editTarm.latitude, lng: editTarm.longitude }
+                    : extrairLatLngDeTexto(editTarm.coordenadas) ||
+                    extrairLatLngDeTexto(editTarm.link_localizacao)
 
-        const payload = {
-            numero_ocorrencia: (editTarm.numero_ocorrencia || '').trim().toUpperCase(),
-            prioridade: editTarm.prioridade || 'MEDIA',
-            solicitante_nome: (editTarm.solicitante_nome || '').trim().toUpperCase(),
-            solicitante_telefone: (editTarm.solicitante_telefone || '').trim(),
-            numero_vitimas: Math.max(1, parseInt(editTarm.numero_vitimas, 10) || 1),
-            tipo_atendimento: editTarm.tipo_atendimento || 'PRIMÁRIO',
-            tipo_local: editTarm.tipo_local || 'DOMICÍLIO',
-            tipo_via: editTarm.tipo_via || 'Urbana',
-            coordenadas:
-                (editTarm.coordenadas || '').trim() ||
-                (coordsParsed ? `${coordsParsed.lat}, ${coordsParsed.lng}` : ''),
-            latitude: coordsParsed ? coordsParsed.lat : null,
-            longitude: coordsParsed ? coordsParsed.lng : null,
-            link_localizacao: (editTarm.link_localizacao || '').trim(),
-            via1: (editTarm.via1 || '').trim().toUpperCase(),
-            via2: (editTarm.via2 || '').trim().toUpperCase(),
-            numero_end: (editTarm.numero_end || '').trim().toUpperCase(),
-            bairro: (editTarm.bairro || '').trim().toUpperCase(),
-            ponto_referencia: (editTarm.ponto_referencia || '').trim().toUpperCase(),
-            estado: (editTarm.estado || '').trim().toUpperCase(),
-            cidade_urb: (editTarm.cidade_urb || '').trim().toUpperCase(),
-            rodovia_jurisdicao: (editTarm.rodovia_jurisdicao || '').trim().toUpperCase(),
-            rodovia_codigo: (editTarm.rodovia_codigo || '').trim().toUpperCase(),
-            rodovia_km: (editTarm.rodovia_km || '').trim(),
-            rodovia_uf: (editTarm.rodovia_uf || '').trim().toUpperCase(),
-            rodovia_cidade: (editTarm.rodovia_cidade || '').trim().toUpperCase(),
-            origem_instituicao: (editTarm.origem_instituicao || '').trim().toUpperCase(),
-            origem_rua: (editTarm.origem_rua || '').trim().toUpperCase(),
-            origem_numero: (editTarm.origem_numero || '').trim().toUpperCase(),
-            origem_bairro: (editTarm.origem_bairro || '').trim().toUpperCase(),
-            origem_uf: (editTarm.origem_uf || '').trim().toUpperCase(),
-            origem_cidade: (editTarm.origem_cidade || '').trim().toUpperCase(),
-            destino_instituicao: (editTarm.destino_instituicao || '').trim().toUpperCase(),
-            destino_rua: (editTarm.destino_rua || '').trim().toUpperCase(),
-            destino_numero: (editTarm.destino_numero || '').trim().toUpperCase(),
-            destino_bairro: (editTarm.destino_bairro || '').trim().toUpperCase(),
-            destino_uf: (editTarm.destino_uf || '').trim().toUpperCase(),
-            destino_cidade: (editTarm.destino_cidade || '').trim().toUpperCase(),
-            motivo: (editTarm.motivo || '').trim().toUpperCase(),
-            nome_paciente: (editTarm.nome_paciente || '').trim().toUpperCase(),
-            idade_paciente: (editTarm.idade_paciente || '').trim(),
-            tipo_idade_paciente: editTarm.tipo_idade_paciente || '',
-            sexo_paciente: editTarm.sexo_paciente || '',
-            atualizado_em: new Date().toISOString(),
+            const payload = {
+                numero_ocorrencia: (editTarm.numero_ocorrencia || '').trim().toUpperCase(),
+                prioridade: editTarm.prioridade || 'MEDIA',
+                solicitante_nome: (editTarm.solicitante_nome || '').trim().toUpperCase(),
+                solicitante_telefone: (editTarm.solicitante_telefone || '').trim(),
+                numero_vitimas: Math.max(1, parseInt(editTarm.numero_vitimas, 10) || 1),
+                tipo_atendimento: editTarm.tipo_atendimento || 'PRIMÁRIO',
+                tipo_local: editTarm.tipo_local || 'DOMICÍLIO',
+                tipo_via: editTarm.tipo_via || 'Urbana',
+                coordenadas:
+                    (editTarm.coordenadas || '').trim() ||
+                    (coordsParsed ? `${coordsParsed.lat}, ${coordsParsed.lng}` : ''),
+                latitude: coordsParsed ? coordsParsed.lat : null,
+                longitude: coordsParsed ? coordsParsed.lng : null,
+                link_localizacao: (editTarm.link_localizacao || '').trim(),
+                via1: (editTarm.via1 || '').trim().toUpperCase(),
+                via2: (editTarm.via2 || '').trim().toUpperCase(),
+                numero_end: (editTarm.numero_end || '').trim().toUpperCase(),
+                bairro: (editTarm.bairro || '').trim().toUpperCase(),
+                ponto_referencia: (editTarm.ponto_referencia || '').trim().toUpperCase(),
+                estado: (editTarm.estado || '').trim().toUpperCase(),
+                cidade_urb: (editTarm.cidade_urb || '').trim().toUpperCase(),
+                rodovia_jurisdicao: (editTarm.rodovia_jurisdicao || '').trim().toUpperCase(),
+                rodovia_codigo: (editTarm.rodovia_codigo || '').trim().toUpperCase(),
+                rodovia_km: (editTarm.rodovia_km || '').trim(),
+                rodovia_uf: (editTarm.rodovia_uf || '').trim().toUpperCase(),
+                rodovia_cidade: (editTarm.rodovia_cidade || '').trim().toUpperCase(),
+                origem_instituicao: (editTarm.origem_instituicao || '').trim().toUpperCase(),
+                origem_rua: (editTarm.origem_rua || '').trim().toUpperCase(),
+                origem_numero: (editTarm.origem_numero || '').trim().toUpperCase(),
+                origem_bairro: (editTarm.origem_bairro || '').trim().toUpperCase(),
+                origem_uf: (editTarm.origem_uf || '').trim().toUpperCase(),
+                origem_cidade: (editTarm.origem_cidade || '').trim().toUpperCase(),
+                destino_instituicao: (editTarm.destino_instituicao || '').trim().toUpperCase(),
+                destino_rua: (editTarm.destino_rua || '').trim().toUpperCase(),
+                destino_numero: (editTarm.destino_numero || '').trim().toUpperCase(),
+                destino_bairro: (editTarm.destino_bairro || '').trim().toUpperCase(),
+                destino_uf: (editTarm.destino_uf || '').trim().toUpperCase(),
+                destino_cidade: (editTarm.destino_cidade || '').trim().toUpperCase(),
+                motivo: (editTarm.motivo || '').trim().toUpperCase(),
+                nome_paciente: (editTarm.nome_paciente || '').trim().toUpperCase(),
+                idade_paciente: (editTarm.idade_paciente || '').trim(),
+                tipo_idade_paciente: editTarm.tipo_idade_paciente || '',
+                sexo_paciente: editTarm.sexo_paciente || '',
+                atualizado_em: new Date().toISOString(),
+            }
+
+            const { error } = await supabase
+                .from('ocorrencias')
+                .update(payload)
+                .eq('id', ocorrenciaSelecionada.id)
+
+            if (error) {
+                setMensagemModal(`Erro ao salvar dados TARM: ${error.message}`)
+            } else {
+                const resAud = await registrarAlteracoesEmLote({
+                    perfil,
+                    tabela: 'ocorrencias',
+                    registroId: ocorrenciaSelecionada.id,
+                    anterior: ocorrenciaSelecionada,
+                    novo: payload,
+                    campos: [
+                        'numero_ocorrencia',
+                        'prioridade',
+                        'solicitante_nome',
+                        'solicitante_telefone',
+                        'numero_vitimas',
+                        'tipo_atendimento',
+                        'coordenadas',
+                        'link_localizacao',
+                        'motivo',
+                        'nome_paciente',
+                        'recursos_solicitados'
+                    ],
+                })
+                if (!resAud.ok) {
+                    setMensagemModal('Dados TARM salvos, mas houve falha parcial na gravação da auditoria.')
+                } else {
+                    setMensagemModal('Dados da aba TARM salvos com sucesso.')
+                }
+                await carregarTudo({ silencioso: true })
+            }
+        } finally {
+            setSalvandoSecao(false)
         }
-
-        const { error } = await supabase
-            .from('ocorrencias')
-            .update(payload)
-            .eq('id', ocorrenciaSelecionada.id)
-
-        if (error) {
-            setMensagemModal(`Erro ao salvar dados TARM: ${error.message}`)
-        } else {
-            await registrarAlteracoesEmLote({
-                perfil,
-                tabela: 'ocorrencias',
-                registroId: ocorrenciaSelecionada.id,
-                anterior: ocorrenciaSelecionada,
-                novo: payload,
-                campos: [
-                    'numero_ocorrencia',
-                    'prioridade',
-                    'solicitante_nome',
-                    'solicitante_telefone',
-                    'numero_vitimas',
-                    'tipo_atendimento',
-                    'coordenadas',
-                    'link_localizacao',
-                    'motivo',
-                    'nome_paciente',
-                    'recursos_solicitados'
-                ],
-            })
-            setMensagemModal('Dados da aba TARM salvos com sucesso.')
-            await carregarTudo({ silencioso: true })
-        }
-
-        setSalvandoSecao(false)
     }
 
     async function persistirPacientesCenaNoBanco(novaListaPacientes, novaListaRecursos = null, msgSucesso = '') {
@@ -1352,10 +1613,17 @@ export default function PainelCentral({ perfil }) {
                     editRegulador?.recursos_solicitados ?? ocorrenciaSelecionada.recursos_solicitados
                 )
 
+        const espelhoPreenchido = montarPayloadRegulacaoPreenchida(
+            ocorrenciaSelecionada,
+            null,
+            pacientesPreservados
+        )
+
         try {
             const { error } = await supabase
                 .from('ocorrencias')
                 .update({
+                    ...espelhoPreenchido,
                     pacientes_cena: pacientesPreservados,
                     recursos_solicitados: recursosParaSalvar,
                     atualizado_em: new Date().toISOString(),
@@ -1379,6 +1647,7 @@ export default function PainelCentral({ perfil }) {
                         o.id === ocorrenciaSelecionada.id
                             ? {
                                 ...o,
+                                ...espelhoPreenchido,
                                 pacientes_cena: pacientesPreservados,
                                 recursos_solicitados: recursosParaSalvar,
                             }
@@ -1404,107 +1673,119 @@ export default function PainelCentral({ perfil }) {
     }
 
     async function handleSalvarRegulador() {
-        if (!podeEditarRegulador || !ocorrenciaSelecionada || !editRegulador) return
+        if (!podeEditarRegulador || !ocorrenciaSelecionada || !editRegulador || salvandoSecao) return
         setSalvandoSecao(true)
         setMensagemModal('')
 
-        const ativandoAgora =
-            Boolean(editRegulador.protocolo_imv) && !Boolean(ocorrenciaSelecionada.protocolo_imv)
+        try {
+            const ativandoAgora =
+                Boolean(editRegulador.protocolo_imv) && !Boolean(ocorrenciaSelecionada.protocolo_imv)
 
-        const pacsCenaAtual = normalizarPacientesVtr(editRegulador.pacientes_cena)
-        const recursosConsolidados = consolidarRecursosPendentesDaCena(
-            editRegulador.recursos_solicitados,
-            pacsCenaAtual
-        )
-
-        const payloadBase = {
-            prioridade: editRegulador.prioridade || 'MEDIA',
-            protocolo_imv: Boolean(editRegulador.protocolo_imv),
-            imv_ativado_por: editRegulador.protocolo_imv
-                ? ocorrenciaSelecionada.imv_ativado_por ||
-                (perfil?.nome_completo || '').toUpperCase()
-                : '',
-            imv_ativado_em: editRegulador.protocolo_imv
-                ? ocorrenciaSelecionada.imv_ativado_em || new Date().toISOString()
-                : null,
-            numero_vitimas: Math.max(1, parseInt(editRegulador.numero_vitimas, 10) || 1),
-            vitimas_meios_proprios: Math.max(
-                0,
-                parseInt(editRegulador.vitimas_meios_proprios, 10) || 0
-            ),
-            vitimas_terceiros: Math.max(0, parseInt(editRegulador.vitimas_terceiros, 10) || 0),
-            vitimas_obito_local: Math.max(
-                0,
-                parseInt(editRegulador.vitimas_obito_local, 10) || 0
-            ),
-            classificacao_risco: editRegulador.classificacao_risco || '',
-            hipotese_diagnostica: (editRegulador.hipotese_diagnostica || '').trim().toUpperCase(),
-            quadro_clinico: (editRegulador.quadro_clinico || '').trim(),
-            recurso_indicado: (editRegulador.recurso_indicado || '').trim().toUpperCase(),
-            conduta_regulacao: (editRegulador.conduta_regulacao || '').trim(),
-            destino_instituicao:
-                editRegulador.destino_instituicao !== undefined
-                    ? (editRegulador.destino_instituicao || '').trim().toUpperCase()
-                    : ocorrenciaSelecionada.destino_instituicao || '',
-            destino_uf:
-                editRegulador.destino_uf !== undefined
-                    ? (editRegulador.destino_uf || '').trim().toUpperCase()
-                    : ocorrenciaSelecionada.destino_uf || '',
-            destino_cidade:
-                editRegulador.destino_cidade !== undefined
-                    ? (editRegulador.destino_cidade || '').trim().toUpperCase()
-                    : ocorrenciaSelecionada.destino_cidade || '',
-            atualizado_em: new Date().toISOString(),
-            recursos_solicitados: recursosConsolidados,
-            pacientes_cena: pacsCenaAtual,
-        }
-
-        const { error } = await supabase
-            .from('ocorrencias')
-            .update(payloadBase)
-            .eq('id', ocorrenciaSelecionada.id)
-
-        if (error) {
-            setMensagemModal(`Erro ao salvar regulação: ${error.message}`)
-        } else {
-            await registrarAlteracoesEmLote({
-                perfil,
-                tabela: 'ocorrencias',
-                registroId: ocorrenciaSelecionada.id,
-                anterior: ocorrenciaSelecionada,
-                novo: payloadBase,
-                campos: [
-                    'prioridade',
-                    'protocolo_imv',
-                    'numero_vitimas',
-                    'vitimas_meios_proprios',
-                    'vitimas_terceiros',
-                    'vitimas_obito_local',
-                    'classificacao_risco',
-                    'hipotese_diagnostica',
-                    'quadro_clinico',
-                    'recurso_indicado',
-                    'conduta_regulacao',
-                ],
-            })
-            setEditRegulador((prev) =>
-                prev
-                    ? {
-                        ...prev,
-                        pacientes_cena: pacsCenaAtual,
-                        recursos_solicitados: recursosConsolidados,
-                    }
-                    : prev
+            const pacsCenaAtual = normalizarPacientesVtr(editRegulador.pacientes_cena)
+            const recursosConsolidados = consolidarRecursosPendentesDaCena(
+                editRegulador.recursos_solicitados,
+                pacsCenaAtual
             )
-            setMensagemModal(
-                ativandoAgora
-                    ? 'PROTOCOLO IMV ATIVADO pelo Médico Regulador, pendências consolidadas e dados salvos.'
-                    : 'Registro médico salvo e pendências de recursos verificadas/enviadas.'
+            const espelhoPreenchido = montarPayloadRegulacaoPreenchida(
+                ocorrenciaSelecionada,
+                editRegulador,
+                pacsCenaAtual
             )
-            await carregarTudo({ silencioso: true })
-        }
 
-        setSalvandoSecao(false)
+            const payloadBase = {
+                ...espelhoPreenchido,
+                prioridade: editRegulador.prioridade || 'MEDIA',
+                protocolo_imv: Boolean(editRegulador.protocolo_imv),
+                imv_ativado_por: editRegulador.protocolo_imv
+                    ? ocorrenciaSelecionada.imv_ativado_por ||
+                    (perfil?.nome_completo || '').toUpperCase()
+                    : '',
+                imv_ativado_em: editRegulador.protocolo_imv
+                    ? ocorrenciaSelecionada.imv_ativado_em || new Date().toISOString()
+                    : null,
+                numero_vitimas: Math.max(1, parseInt(editRegulador.numero_vitimas, 10) || 1),
+                vitimas_meios_proprios: Math.max(
+                    0,
+                    parseInt(editRegulador.vitimas_meios_proprios, 10) || 0
+                ),
+                vitimas_terceiros: Math.max(0, parseInt(editRegulador.vitimas_terceiros, 10) || 0),
+                vitimas_obito_local: Math.max(
+                    0,
+                    parseInt(editRegulador.vitimas_obito_local, 10) || 0
+                ),
+                classificacao_risco: editRegulador.classificacao_risco || '',
+                hipotese_diagnostica: (editRegulador.hipotese_diagnostica || '').trim().toUpperCase(),
+                quadro_clinico: (editRegulador.quadro_clinico || '').trim(),
+                recurso_indicado: (editRegulador.recurso_indicado || '').trim().toUpperCase(),
+                conduta_regulacao: (editRegulador.conduta_regulacao || '').trim(),
+                destino_instituicao:
+                    editRegulador.destino_instituicao !== undefined
+                        ? (editRegulador.destino_instituicao || '').trim().toUpperCase()
+                        : ocorrenciaSelecionada.destino_instituicao || '',
+                destino_uf:
+                    editRegulador.destino_uf !== undefined
+                        ? (editRegulador.destino_uf || '').trim().toUpperCase()
+                        : ocorrenciaSelecionada.destino_uf || '',
+                destino_cidade:
+                    editRegulador.destino_cidade !== undefined
+                        ? (editRegulador.destino_cidade || '').trim().toUpperCase()
+                        : ocorrenciaSelecionada.destino_cidade || '',
+                atualizado_em: new Date().toISOString(),
+                recursos_solicitados: recursosConsolidados,
+                pacientes_cena: pacsCenaAtual,
+            }
+
+            const { error } = await supabase
+                .from('ocorrencias')
+                .update(payloadBase)
+                .eq('id', ocorrenciaSelecionada.id)
+
+            if (error) {
+                setMensagemModal(`Erro ao salvar regulação: ${error.message}`)
+            } else {
+                const resAud = await registrarAlteracoesEmLote({
+                    perfil,
+                    tabela: 'ocorrencias',
+                    registroId: ocorrenciaSelecionada.id,
+                    anterior: ocorrenciaSelecionada,
+                    novo: payloadBase,
+                    campos: [
+                        'prioridade',
+                        'protocolo_imv',
+                        'numero_vitimas',
+                        'vitimas_meios_proprios',
+                        'vitimas_terceiros',
+                        'vitimas_obito_local',
+                        'classificacao_risco',
+                        'hipotese_diagnostica',
+                        'quadro_clinico',
+                        'recurso_indicado',
+                        'conduta_regulacao',
+                    ],
+                })
+                if (!resAud.ok) {
+                    setMensagemModal('Registro médico salvo, mas houve falha parcial na auditoria.')
+                } else {
+                    setMensagemModal(
+                        ativandoAgora
+                            ? 'PROTOCOLO IMV ATIVADO pelo Médico Regulador, pendências consolidadas e dados salvos.'
+                            : 'Registro médico salvo e pendências de recursos verificadas/enviadas.'
+                    )
+                }
+                setEditRegulador((prev) =>
+                    prev
+                        ? {
+                            ...prev,
+                            pacientes_cena: pacsCenaAtual,
+                            recursos_solicitados: recursosConsolidados,
+                        }
+                        : prev
+                )
+                await carregarTudo({ silencioso: true })
+            }
+        } finally {
+            setSalvandoSecao(false)
+        }
     }
 
     async function handleAdicionarPacienteCena() {
@@ -1861,7 +2142,7 @@ export default function PainelCentral({ perfil }) {
         if (error) {
             setMensagemModal(`Erro ao enviar aviso de apoio ao Rádio: ${error.message}`)
         } else {
-            await registrarAuditoria({
+            const resAud = await registrarAuditoria({
                 perfil,
                 tabela: 'ocorrencias',
                 registroId: ocorrenciaSelecionada.id,
@@ -1876,6 +2157,9 @@ export default function PainelCentral({ perfil }) {
                             ? 'SOLICITADO AO RÁDIO OPERADOR'
                             : 'CANCELADO',
             })
+            if (!resAud.ok) {
+                setMensagemModal('Aviso de apoio salvo, mas houve falha ao gravar auditoria.')
+            }
 
             setEditRegulador((prev) =>
                 prev
@@ -1939,7 +2223,7 @@ export default function PainelCentral({ perfil }) {
         if (error) {
             setMensagemModal(`Erro ao registrar evolução: ${error.message}`)
         } else {
-            await registrarAuditoria({
+            const resAud = await registrarAuditoria({
                 perfil,
                 tabela: 'ocorrencia_evolucoes',
                 registroId: evoCriada?.id || ocorrenciaSelecionada.id,
@@ -1947,6 +2231,9 @@ export default function PainelCentral({ perfil }) {
                 campo: 'EVOLUCAO_MEDICA',
                 valorNovo: textoLimpo || quadroAtualizado,
             })
+            if (!resAud.ok) {
+                setMensagemModal('Evolução registrada, mas houve falha ao gravar auditoria.')
+            }
             setNovaEvolucaoTexto('')
             setMensagemModal('Evolução e quadro clínico adicionados ao prontuário da ocorrência.')
             await carregarTudo({ silencioso: true })
@@ -1956,10 +2243,49 @@ export default function PainelCentral({ perfil }) {
     }
 
     async function handleEmpenharViatura(prefixoOverride = null, solicitacaoContexto = null, motivoReempenho = '') {
+        let ocorrenciaPreparada = ocorrenciaSelecionada
+        if (ocorrenciaSelecionada?.id && editRegulador) {
+            const pacsCenaAtual = normalizarPacientesVtr(editRegulador.pacientes_cena)
+            const recursosConsolidados = consolidarRecursosPendentesDaCena(
+                editRegulador.recursos_solicitados,
+                pacsCenaAtual
+            )
+            const updatesPendentes = montarPayloadRegulacaoPreenchida(
+                ocorrenciaSelecionada,
+                editRegulador,
+                pacsCenaAtual
+            )
+            if (JSON.stringify(recursosConsolidados) !== JSON.stringify(ocorrenciaSelecionada.recursos_solicitados || [])) {
+                updatesPendentes.recursos_solicitados = recursosConsolidados
+            }
+
+            const chavesAlteradas = Object.keys(updatesPendentes).filter(
+                (k) => JSON.stringify(updatesPendentes[k]) !== JSON.stringify(ocorrenciaSelecionada[k])
+            )
+
+            if (chavesAlteradas.length > 0) {
+                const payloadSync = {
+                    ...updatesPendentes,
+                    atualizado_em: new Date().toISOString(),
+                }
+                const { data: ocSincronizada } = await supabase
+                    .from('ocorrencias')
+                    .update(payloadSync)
+                    .eq('id', ocorrenciaSelecionada.id)
+                    .select()
+                    .single()
+
+                ocorrenciaPreparada = ocSincronizada || { ...ocorrenciaSelecionada, ...payloadSync }
+                setOcorrencias((prev) =>
+                    prev.map((o) => (o.id === ocorrenciaSelecionada.id ? ocorrenciaPreparada : o))
+                )
+            }
+        }
+
         return executarEmpenharViatura({
             perfil,
             podeEditarRadio,
-            ocorrenciaSelecionada,
+            ocorrenciaSelecionada: ocorrenciaPreparada,
             empenhosDaOcorrencia,
             todosEmpenhos: empenhos,
             ocorrencias,
@@ -2219,7 +2545,7 @@ export default function PainelCentral({ perfil }) {
                     </Suspense>
                 ) : (
                     <>
-                        {/* Barra de Pesquisa Global e Filtros Inteligentes */}
+                        {/* Barra de Pesquisa Global, Datas, Exportação e Filtros Inteligentes */}
                         <div className="bg-qth-bg/70 border border-slate-700/80 rounded-xl p-3 space-y-3">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="relative flex-1 min-w-[220px]">
@@ -2242,10 +2568,58 @@ export default function PainelCentral({ perfil }) {
                                     )}
                                 </div>
 
-                                <div className="flex items-center gap-2">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    <button
+                                        type="button"
+                                        onClick={() => setFiltroHojeAbertas((prev) => !prev)}
+                                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold uppercase flex items-center gap-1 cursor-pointer transition-colors border ${filtroHojeAbertas
+                                            ? 'bg-qth-orange text-white border-qth-orange'
+                                            : 'bg-slate-800 hover:bg-slate-700 text-amber-300 border-amber-500/40'
+                                            }`}
+                                        title="Filtrar ocorrências abertas ou em andamento da data atual"
+                                    >
+                                        <Calendar className="w-3.5 h-3.5" />
+                                        HOJE
+                                    </button>
                                     <span className="text-[11px] font-bold text-slate-300 bg-qth-card border border-slate-700 px-2.5 py-1.5 rounded-lg">
                                         {ocorrenciasFiltradas.length} RESULTADOS
                                     </span>
+                                    <button
+                                        type="button"
+                                        disabled={Boolean(exportandoFormato)}
+                                        onClick={() => handleExportarCentral('CSV')}
+                                        className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                    >
+                                        <FileText className="w-3.5 h-3.5 text-sky-300" />
+                                        CSV
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={Boolean(exportandoFormato)}
+                                        onClick={() => handleExportarCentral('EXCEL')}
+                                        className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                    >
+                                        <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-300" />
+                                        EXCEL
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={Boolean(exportandoFormato)}
+                                        onClick={() => handleExportarCentral('WORD')}
+                                        className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                    >
+                                        <FileText className="w-3.5 h-3.5 text-blue-300" />
+                                        WORD
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={Boolean(exportandoFormato)}
+                                        onClick={() => handleExportarCentral('PDF')}
+                                        className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                    >
+                                        <Printer className="w-3.5 h-3.5 text-amber-300" />
+                                        PDF / IMPRIMIR
+                                    </button>
                                     {temFiltroAtivo && (
                                         <button
                                             type="button"
@@ -2257,6 +2631,48 @@ export default function PainelCentral({ perfil }) {
                                         </button>
                                     )}
                                 </div>
+                            </div>
+
+                            {mensagemRelatorioCentral && (
+                                <div className="text-[11px] font-semibold text-sky-200 bg-slate-900/70 border border-slate-700 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
+                                    <Download className="w-3.5 h-3.5 text-qth-orange shrink-0" />
+                                    <span>{mensagemRelatorioCentral}</span>
+                                </div>
+                            )}
+
+                            {/* Filtro por Data Única e Intervalo entre Datas */}
+                            <div className="flex flex-wrap items-center gap-3 bg-qth-card/70 border border-slate-700/70 rounded-lg px-3 py-2 text-xs">
+                                <span className="text-[10px] font-extrabold text-sky-300 uppercase flex items-center gap-1">
+                                    <Calendar className="w-3.5 h-3.5" />
+                                    Data / Período:
+                                </span>
+                                <label className="flex items-center gap-1.5 text-[11px] text-slate-300 font-semibold">
+                                    <span>Data única:</span>
+                                    <input
+                                        type="date"
+                                        value={filtroDataUnica}
+                                        onChange={(e) => setFiltroDataUnica(e.target.value)}
+                                        className="bg-qth-bg border border-slate-600 rounded-lg px-2 py-1 text-[11px] text-white focus:outline-none focus:border-qth-orange"
+                                    />
+                                </label>
+                                <label className="flex items-center gap-1.5 text-[11px] text-slate-300 font-semibold">
+                                    <span>De:</span>
+                                    <input
+                                        type="date"
+                                        value={filtroDataInicio}
+                                        onChange={(e) => setFiltroDataInicio(e.target.value)}
+                                        className="bg-qth-bg border border-slate-600 rounded-lg px-2 py-1 text-[11px] text-white focus:outline-none focus:border-qth-orange"
+                                    />
+                                </label>
+                                <label className="flex items-center gap-1.5 text-[11px] text-slate-300 font-semibold">
+                                    <span>Até:</span>
+                                    <input
+                                        type="date"
+                                        value={filtroDataFim}
+                                        onChange={(e) => setFiltroDataFim(e.target.value)}
+                                        className="bg-qth-bg border border-slate-600 rounded-lg px-2 py-1 text-[11px] text-white focus:outline-none focus:border-qth-orange"
+                                    />
+                                </label>
                             </div>
 
                             {/* Chips Múltiplos de Status das Ocorrências (apenas na aba RESUMO GERAL) */}
@@ -2596,7 +3012,7 @@ export default function PainelCentral({ perfil }) {
                                             <span>
                                                 {prefUpper}{' '}
                                                 <span className="text-[10px] font-bold text-slate-400">
-                                                    - {vtr.tipo || 'VTR'} • {vtr.base_cidade || vtr.cidade || ''}
+- {vtr.tipo || 'VTR'} • {vtr.base_cidade || vtr.cidade || ''}
                                                 </span>
                                             </span>
                                             <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-emerald-300 border border-emerald-500/40">

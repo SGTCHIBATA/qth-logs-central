@@ -17,6 +17,7 @@ export default function PrimeiroAcesso({ perfil, onConcluido, onLogout }) {
 
   async function handleSalvar(e) {
     e.preventDefault()
+    if (salvando) return
     setErro('')
 
     const emailLimpo = email.trim().toLowerCase()
@@ -46,32 +47,36 @@ export default function PrimeiroAcesso({ perfil, onConcluido, onLogout }) {
     }
 
     setSalvando(true)
+    try {
+      const { error: rpcError } = await supabase.rpc('concluir_primeiro_acesso', {
+        p_email: emailLimpo,
+        p_nova_senha: novaSenha,
+      })
 
-    const { error: rpcError } = await supabase.rpc('concluir_primeiro_acesso', {
-      p_email: emailLimpo,
-      p_nova_senha: novaSenha,
-    })
+      if (rpcError) {
+        setErro(`Erro ao atualizar credenciais: ${rpcError.message}`)
+        return
+      }
 
-    if (rpcError) {
-      setErro(`Erro ao atualizar credenciais: ${rpcError.message}`)
+      await supabase.auth.refreshSession()
+
+      const resAud = await registrarAuditoria({
+        perfil,
+        tabela: 'perfis',
+        registroId: perfil.id,
+        acao: 'EDICAO',
+        campo: 'PRIMEIRO_ACESSO',
+        valorAnterior: 'PENDENTE',
+        valorNovo: `CONCLUIDO (EMAIL: ${emailLimpo})`,
+      })
+      if (!resAud.ok) {
+        console.warn('[PRIMEIRO_ACESSO] Credenciais atualizadas, mas falhou ao gravar auditoria.')
+      }
+
+      onConcluido()
+    } finally {
       setSalvando(false)
-      return
     }
-
-    await supabase.auth.refreshSession()
-
-    await registrarAuditoria({
-      perfil,
-      tabela: 'perfis',
-      registroId: perfil.id,
-      acao: 'EDICAO',
-      campo: 'PRIMEIRO_ACESSO',
-      valorAnterior: 'PENDENTE',
-      valorNovo: `CONCLUIDO (EMAIL: ${emailLimpo})`,
-    })
-
-    setSalvando(false)
-    onConcluido()
   }
 
   return (

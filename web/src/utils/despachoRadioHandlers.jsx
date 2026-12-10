@@ -42,6 +42,53 @@ const STATUS_BLOQUEADOS_QTA_LIXEIRA = new Set([
     'ENCERRADA',
 ])
 
+const empenhosEmOperacao = new Set()
+const remanejamentosEmOperacao = new Set()
+
+function normalizarStatusEmpenhoLimpo(statusRaw) {
+    return String(statusRaw || '')
+        .replace(/\[QTA\]/gi, '')
+        .trim()
+        .toUpperCase()
+}
+
+function montarCamposRegulacaoPreenchidosParaEmpenho(oc) {
+    if (!oc || typeof oc !== 'object') return {}
+
+    const updates = {}
+    const setSePreenchido = (chave, valor) => {
+        if (valor === undefined || valor === null) return
+        if (typeof valor === 'string') {
+            const limpo = valor.trim()
+            if (limpo !== '' && !(oc[chave] && String(oc[chave]).trim() !== '')) {
+                updates[chave] = limpo
+            }
+            return
+        }
+        if (typeof valor === 'boolean') {
+            if (valor && !oc[chave]) {
+                updates[chave] = true
+            }
+        }
+    }
+
+    setSePreenchido('quadro_clinico', oc.quadro_clinico)
+    setSePreenchido('conduta_regulacao', oc.conduta_regulacao)
+    setSePreenchido('prioridade', oc.prioridade ? String(oc.prioridade).toUpperCase() : '')
+    setSePreenchido('protocolo_imv', Boolean(oc.protocolo_imv))
+    setSePreenchido('apoio_policia', Boolean(oc.apoio_policia))
+    setSePreenchido('apoio_cobom_resgate', Boolean(oc.apoio_cobom_resgate))
+    setSePreenchido('destino_instituicao', oc.destino_instituicao ? String(oc.destino_instituicao).toUpperCase() : '')
+    setSePreenchido('destino_uf', oc.destino_uf ? String(oc.destino_uf).toUpperCase() : '')
+    setSePreenchido('destino_cidade', oc.destino_cidade ? String(oc.destino_cidade).toUpperCase() : '')
+
+    if (Array.isArray(oc.pacientes_cena) && oc.pacientes_cena.length > 0 && !Array.isArray(oc.pacientes_cena_salvos)) {
+        updates.pacientes_cena = oc.pacientes_cena
+    }
+
+    return updates
+}
+
 function construirDirecionamentoVtr(
     solicitacaoContexto,
     ocorrenciaSelecionada,
@@ -117,6 +164,9 @@ export async function executarEmpenharViatura({
     const prefixoAlvo = (prefixoOverride || viaturaParaEmpenhar || '').trim().toUpperCase()
     if (!podeEditarRadio || !ocorrenciaSelecionada || !prefixoAlvo) return null
 
+    const chaveLock = `EMP_${ocorrenciaSelecionada.id}_${prefixoAlvo}`
+    if (empenhosEmOperacao.has(chaveLock)) return null
+
     const instituicaoOcId = ocorrenciaSelecionada?.instituicao_id || null
     const viaturasElegiveis = instituicaoOcId
         ? viaturas.filter((v) => !v.instituicao_id || v.instituicao_id === instituicaoOcId)
@@ -138,7 +188,7 @@ export async function executarEmpenharViatura({
             (e.viatura_id === vtrObj.id ||
                 (e.prefixo || '').trim().toUpperCase() === vtrObj.prefixo.toUpperCase()) &&
             !['QTA', 'FINALIZADA', 'CONCLUIDA', 'CANCELADA', 'ENCERRADA'].includes(
-                (e.status_empenho || '').trim().toUpperCase()
+                normalizarStatusEmpenhoLimpo(e.status_empenho)
             )
     )
     if (jaVinculadaAtiva) {
@@ -158,7 +208,7 @@ export async function executarEmpenharViatura({
                 (e.viatura_id === vtrObj.id ||
                     (e.prefixo || '').trim().toUpperCase() === vtrObj.prefixo.toUpperCase()) &&
                 !['QTA', 'FINALIZADA', 'CONCLUIDA', 'CANCELADA', 'ENCERRADA'].includes(
-                    (e.status_empenho || '').trim().toUpperCase()
+                    normalizarStatusEmpenhoLimpo(e.status_empenho)
                 )
         ) || null
 
@@ -172,9 +222,10 @@ export async function executarEmpenharViatura({
             (e) =>
                 (e.viatura_id === vtrObj.id ||
                     (e.prefixo || '').trim().toUpperCase() === vtrObj.prefixo.toUpperCase()) &&
-                ['QTA', 'CANCELADA'].includes((e.status_empenho || '').trim().toUpperCase())
+                ['QTA', 'CANCELADA'].includes(normalizarStatusEmpenhoLimpo(e.status_empenho))
         )
 
+    empenhosEmOperacao.add(chaveLock)
     setSalvandoSecao(true)
     setMensagemModal('')
     const horaAcion = horaAtualHhMm()
@@ -194,9 +245,11 @@ export async function executarEmpenharViatura({
             viatura_id: vtrObj.id,
             prefixo: vtrObj.prefixo.toUpperCase(),
             status_empenho: 'ACIONADA',
+            em_qta_orfao: false,
             vitimas_cores: CORES_VAZIAS,
             pacientes_detalhes: [],
             km_saida: vtrObj.km_atual || '',
+            km_chegada: '',
             h_acionamento: horaAcion,
             h_encerramento: '',
             aceito_condutor: false,
@@ -232,9 +285,11 @@ export async function executarEmpenharViatura({
                         viatura_id: baseFields.viatura_id,
                         prefixo: baseFields.prefixo,
                         status_empenho: 'ACIONADA',
+                        em_qta_orfao: false,
                         vitimas_cores: CORES_VAZIAS,
                         pacientes_detalhes: [],
                         km_saida: baseFields.km_saida,
+                        km_chegada: '',
                         h_acionamento: horaAcion,
                         h_encerramento: '',
                         empenhado_por: baseFields.empenhado_por,
@@ -269,9 +324,11 @@ export async function executarEmpenharViatura({
                         viatura_id: baseFields.viatura_id,
                         prefixo: baseFields.prefixo,
                         status_empenho: 'ACIONADA',
+                        em_qta_orfao: false,
                         vitimas_cores: CORES_VAZIAS,
                         pacientes_detalhes: [],
                         km_saida: baseFields.km_saida,
+                        km_chegada: '',
                         h_acionamento: horaAcion,
                         empenhado_por: baseFields.empenhado_por,
                         empenhado_por_nome: baseFields.empenhado_por_nome,
@@ -295,7 +352,10 @@ export async function executarEmpenharViatura({
                 ? 'DESPACHADA'
                 : ocorrenciaSelecionada.status_ocorrencia
 
+        const extrasRegulacao = montarCamposRegulacaoPreenchidosParaEmpenho(ocorrenciaSelecionada)
+
         const updatesOc = {
+            ...extrasRegulacao,
             status_ocorrencia: novoStatusOc,
             h_acionamento: ocorrenciaSelecionada.h_acionamento || horaAcion,
             atualizado_em: new Date().toISOString(),
@@ -377,7 +437,8 @@ export async function executarEmpenharViatura({
             )
         }
 
-        await registrarAuditoria({
+        let falhouAuditoria = false
+        const resAudEmp = await registrarAuditoria({
             perfil,
             tabela: 'ocorrencia_viaturas',
             registroId: empCriado?.id || ocorrenciaSelecionada.id,
@@ -387,6 +448,7 @@ export async function executarEmpenharViatura({
                 ? `VTR ${vtrObj.prefixo.toUpperCase()} reempenhada na ocorrência ${ocorrenciaSelecionada.numero_ocorrencia} • MOTIVO: ${textoReempenhoLimpo}`
                 : `VTR ${vtrObj.prefixo.toUpperCase()} empenhada na ocorrência ${ocorrenciaSelecionada.numero_ocorrencia}`,
         })
+        if (!resAudEmp.ok) falhouAuditoria = true
 
         if (solicitacaoContexto) {
             const detalheSolic = [
@@ -405,7 +467,7 @@ export async function executarEmpenharViatura({
                 .filter(Boolean)
                 .join(' • ')
 
-            await registrarAuditoria({
+            const resAudDir = await registrarAuditoria({
                 perfil,
                 tabela: 'ocorrencia_viaturas',
                 registroId: empCriado?.id || ocorrenciaSelecionada.id,
@@ -413,6 +475,7 @@ export async function executarEmpenharViatura({
                 campo: `DIRECIONAMENTO_REGULADOR_${vtrObj.prefixo.toUpperCase()}`,
                 valorNovo: detalheSolic,
             })
+            if (!resAudDir.ok) falhouAuditoria = true
         } else if (reqsAtuais.length > 0 || textoReempenhoLimpo) {
             const resumoReqs = [
                 ...reqsAtuais.map(
@@ -423,7 +486,7 @@ export async function executarEmpenharViatura({
             ]
                 .filter(Boolean)
                 .join(' | ')
-            await registrarAuditoria({
+            const resAudReqs = await registrarAuditoria({
                 perfil,
                 tabela: 'ocorrencia_viaturas',
                 registroId: empCriado?.id || ocorrenciaSelecionada.id,
@@ -431,13 +494,16 @@ export async function executarEmpenharViatura({
                 campo: `DIRECIONAMENTO_REGULADOR_${vtrObj.prefixo.toUpperCase()}`,
                 valorNovo: resumoReqs,
             })
+            if (!resAudReqs.ok) falhouAuditoria = true
         }
 
         setViaturaParaEmpenhar('')
         setMensagemModal(
-            textoReempenhoLimpo
-                ? `Viatura ${vtrObj.prefixo.toUpperCase()} reempenhada com mensagem.`
-                : `Viatura ${vtrObj.prefixo.toUpperCase()} empenhada.`
+            falhouAuditoria
+                ? `Viatura ${vtrObj.prefixo.toUpperCase()} empenhada, mas houve falha na gravação da auditoria.`
+                : textoReempenhoLimpo
+                    ? `Viatura ${vtrObj.prefixo.toUpperCase()} reempenhada com mensagem.`
+                    : `Viatura ${vtrObj.prefixo.toUpperCase()} empenhada.`
         )
         await carregarTudo({ silencioso: true })
 
@@ -459,6 +525,7 @@ export async function executarEmpenharViatura({
 
         return infoAnterior
     } finally {
+        empenhosEmOperacao.delete(chaveLock)
         setSalvandoSecao(false)
     }
 }
@@ -477,83 +544,94 @@ export async function executarAtualizarStatusEmpenho({
     horaAtualHhMm,
     carregarTudo,
 }) {
-    if (!podeEditarRadio) return
+    if (!podeEditarRadio || !emp?.id) return
+    const lockId = `ST_${emp.id}`
+    if (empenhosEmOperacao.has(lockId)) return
+
+    empenhosEmOperacao.add(lockId)
     setSalvandoSecao(true)
     setMensagemModal('')
 
-    const horaAgora = horaAtualHhMm()
-    const draftAtual = obterDraftVtr(emp)
-    const updatesEmp = {
-        status_empenho: novoStatusEmpenho,
-        atualizado_em: new Date().toISOString(),
-    }
-
-    if (novoStatusEmpenho === 'NO QTH' && !draftAtual.h_chegada_qth) {
-        updatesEmp.h_chegada_qth = horaAgora
-    } else if (novoStatusEmpenho === 'QTI UNIDADE SAUDE' && !draftAtual.h_saida_qth) {
-        updatesEmp.h_saida_qth = horaAgora
-    } else if (novoStatusEmpenho === 'NA UNIDADE SAUDE' && !draftAtual.h_chegada_saude) {
-        updatesEmp.h_chegada_saude = horaAgora
-    } else if (
-        (novoStatusEmpenho === 'QTI BASE QAP' || novoStatusEmpenho === 'QTA') &&
-        !draftAtual.h_encerramento
-    ) {
-        updatesEmp.h_encerramento = horaAgora
-    }
-
-    const { error } = await supabase
-        .from('ocorrencia_viaturas')
-        .update(updatesEmp)
-        .eq('id', emp.id)
-
-    if (!error) {
-        atualizarDraftVtr(emp.id, emp, updatesEmp)
-
-        const statusFrota =
-            novoStatusEmpenho === 'QTI BASE QAP' || novoStatusEmpenho === 'QTA'
-                ? 'DISPONIVEL'
-                : novoStatusEmpenho
-
-        await supabase.from('viaturas').update({ status: statusFrota }).eq('id', emp.viatura_id)
-
-        if (ocorrenciaSelecionada) {
-            const proximoStatusOc =
-                novoStatusEmpenho === 'NO QTH' ||
-                    novoStatusEmpenho === 'QTI UNIDADE SAUDE' ||
-                    novoStatusEmpenho === 'NA UNIDADE SAUDE'
-                    ? 'EM_ANDAMENTO'
-                    : ocorrenciaSelecionada.status_ocorrencia
-
-            const updatesOc = {
-                status_ocorrencia: proximoStatusOc,
-                atualizado_em: new Date().toISOString(),
-            }
-            if (novoStatusEmpenho === 'NO QTH' && !ocorrenciaSelecionada.h_chegada_qth) {
-                updatesOc.h_chegada_qth = horaAgora
-            }
-            if (novoStatusEmpenho === 'NA UNIDADE SAUDE' && !ocorrenciaSelecionada.h_chegada_saude) {
-                updatesOc.h_chegada_saude = horaAgora
-            }
-
-            await supabase.from('ocorrencias').update(updatesOc).eq('id', ocorrenciaSelecionada.id)
-            setEditRadio((prev) => (prev ? { ...prev, status_ocorrencia: proximoStatusOc } : prev))
+    try {
+        const horaAgora = horaAtualHhMm()
+        const draftAtual = obterDraftVtr(emp)
+        const updatesEmp = {
+            status_empenho: novoStatusEmpenho,
+            atualizado_em: new Date().toISOString(),
         }
 
-        await registrarAuditoria({
-            perfil,
-            tabela: 'ocorrencia_viaturas',
-            registroId: emp.id,
-            acao: 'EDICAO',
-            campo: 'STATUS_EMPENHO_VTR',
-            valorAnterior: emp.status_empenho,
-            valorNovo: `${emp.prefixo} -> ${novoStatusEmpenho}`,
-        })
+        if (novoStatusEmpenho === 'NO QTH' && !draftAtual.h_chegada_qth) {
+            updatesEmp.h_chegada_qth = horaAgora
+        } else if (novoStatusEmpenho === 'QTI UNIDADE SAUDE' && !draftAtual.h_saida_qth) {
+            updatesEmp.h_saida_qth = horaAgora
+        } else if (novoStatusEmpenho === 'NA UNIDADE SAUDE' && !draftAtual.h_chegada_saude) {
+            updatesEmp.h_chegada_saude = horaAgora
+        } else if (
+            (novoStatusEmpenho === 'QTI BASE QAP' || novoStatusEmpenho === 'QTA') &&
+            !draftAtual.h_encerramento
+        ) {
+            updatesEmp.h_encerramento = horaAgora
+        }
 
-        setMensagemModal(`Status da ${emp.prefixo} atualizado para ${novoStatusEmpenho}.`)
-        await carregarTudo({ silencioso: true })
+        const { error } = await supabase
+            .from('ocorrencia_viaturas')
+            .update(updatesEmp)
+            .eq('id', emp.id)
+
+        if (!error) {
+            atualizarDraftVtr(emp.id, emp, updatesEmp)
+
+            const statusFrota =
+                novoStatusEmpenho === 'QTI BASE QAP' || novoStatusEmpenho === 'QTA'
+                    ? 'DISPONIVEL'
+                    : novoStatusEmpenho
+
+            await supabase.from('viaturas').update({ status: statusFrota }).eq('id', emp.viatura_id)
+
+            if (ocorrenciaSelecionada) {
+                const proximoStatusOc =
+                    novoStatusEmpenho === 'NO QTH' ||
+                        novoStatusEmpenho === 'QTI UNIDADE SAUDE' ||
+                        novoStatusEmpenho === 'NA UNIDADE SAUDE'
+                        ? 'EM_ANDAMENTO'
+                        : ocorrenciaSelecionada.status_ocorrencia
+
+                const updatesOc = {
+                    status_ocorrencia: proximoStatusOc,
+                    atualizado_em: new Date().toISOString(),
+                }
+                if (novoStatusEmpenho === 'NO QTH' && !ocorrenciaSelecionada.h_chegada_qth) {
+                    updatesOc.h_chegada_qth = horaAgora
+                }
+                if (novoStatusEmpenho === 'NA UNIDADE SAUDE' && !ocorrenciaSelecionada.h_chegada_saude) {
+                    updatesOc.h_chegada_saude = horaAgora
+                }
+
+                await supabase.from('ocorrencias').update(updatesOc).eq('id', ocorrenciaSelecionada.id)
+                setEditRadio((prev) => (prev ? { ...prev, status_ocorrencia: proximoStatusOc } : prev))
+            }
+
+            const resAud = await registrarAuditoria({
+                perfil,
+                tabela: 'ocorrencia_viaturas',
+                registroId: emp.id,
+                acao: 'EDICAO',
+                campo: 'STATUS_EMPENHO_VTR',
+                valorAnterior: emp.status_empenho,
+                valorNovo: `${emp.prefixo} -> ${novoStatusEmpenho}`,
+            })
+
+            setMensagemModal(
+                !resAud.ok
+                    ? `Status da ${emp.prefixo} atualizado para ${novoStatusEmpenho}, mas falhou na auditoria.`
+                    : `Status da ${emp.prefixo} atualizado para ${novoStatusEmpenho}.`
+            )
+            await carregarTudo({ silencioso: true })
+        }
+    } finally {
+        empenhosEmOperacao.delete(lockId)
+        setSalvandoSecao(false)
     }
-
-    setSalvandoSecao(false)
 }
 
 export function executarAlterarHorarioEStatusVtr({
@@ -584,56 +662,66 @@ export async function executarSalvarHorariosVtr({
     setMensagemModal,
     carregarTudo,
 }) {
-    if (!podeEditarRadio) return
+    if (!podeEditarRadio || !emp?.id) return
+    const lockId = `HR_${emp.id}`
+    if (empenhosEmOperacao.has(lockId)) return
+
     const draft = obterDraftVtr(emp)
+    empenhosEmOperacao.add(lockId)
     setSalvandoSecao(true)
     setMensagemModal('')
 
-    const statusParaSalvar = draft.status_empenho || emp.status_empenho || 'ACIONADA'
+    try {
+        const statusParaSalvar = draft.status_empenho || emp.status_empenho || 'ACIONADA'
 
-    const payloadVtr = {
-        status_empenho: statusParaSalvar,
-        km_saida: (draft.km_saida || '').trim(),
-        km_chegada: (draft.km_chegada || '').trim(),
-        h_acionamento: (draft.h_acionamento || '').trim(),
-        h_saida_base: (draft.h_saida_base || '').trim(),
-        h_chegada_qth: (draft.h_chegada_qth || '').trim(),
-        h_saida_qth: (draft.h_saida_qth || '').trim(),
-        h_chegada_saude: (draft.h_chegada_saude || '').trim(),
-        h_saida_saude: (draft.h_saida_saude || '').trim(),
-        h_encerramento: (draft.h_encerramento || '').trim(),
-        atualizado_em: new Date().toISOString(),
+        const payloadVtr = {
+            status_empenho: statusParaSalvar,
+            km_saida: (draft.km_saida || '').trim(),
+            km_chegada: (draft.km_chegada || '').trim(),
+            h_acionamento: (draft.h_acionamento || '').trim(),
+            h_saida_base: (draft.h_saida_base || '').trim(),
+            h_chegada_qth: (draft.h_chegada_qth || '').trim(),
+            h_saida_qth: (draft.h_saida_qth || '').trim(),
+            h_chegada_saude: (draft.h_chegada_saude || '').trim(),
+            h_saida_saude: (draft.h_saida_saude || '').trim(),
+            h_encerramento: (draft.h_encerramento || '').trim(),
+            atualizado_em: new Date().toISOString(),
+        }
+
+        const { error } = await supabase
+            .from('ocorrencia_viaturas')
+            .update(payloadVtr)
+            .eq('id', emp.id)
+
+        if (error) {
+            setMensagemModal(`Erro ao salvar horários da ${emp.prefixo}: ${error.message}`)
+        } else {
+            const statusFrota =
+                normalizarStatusEmpenhoLimpo(statusParaSalvar) === 'QTI BASE QAP' ||
+                normalizarStatusEmpenhoLimpo(statusParaSalvar) === 'QTA'
+                    ? 'DISPONIVEL'
+                    : statusParaSalvar
+            await supabase.from('viaturas').update({ status: statusFrota }).eq('id', emp.viatura_id)
+
+            const resAud = await registrarAuditoria({
+                perfil,
+                tabela: 'ocorrencia_viaturas',
+                registroId: emp.id,
+                acao: 'EDICAO',
+                campo: `TEMPOS_VTR_${emp.prefixo}`,
+                valorNovo: `STATUS:${statusParaSalvar} | ACION:${payloadVtr.h_acionamento || '--:--'} | SAÍDA:${payloadVtr.h_saida_base || '--:--'} | QTH:${payloadVtr.h_chegada_qth || '--:--'} | SAÚDE:${payloadVtr.h_chegada_saude || '--:--'} | ENC:${payloadVtr.h_encerramento || '--:--'}`,
+            })
+            setMensagemModal(
+                !resAud.ok
+                    ? `Horários da viatura ${emp.prefixo} salvos, mas houve falha na auditoria.`
+                    : `Horários e status (${statusParaSalvar}) da viatura ${emp.prefixo} salvos.`
+            )
+            await carregarTudo({ silencioso: true })
+        }
+    } finally {
+        empenhosEmOperacao.delete(lockId)
+        setSalvandoSecao(false)
     }
-
-    const { error } = await supabase
-        .from('ocorrencia_viaturas')
-        .update(payloadVtr)
-        .eq('id', emp.id)
-
-    if (error) {
-        setMensagemModal(`Erro ao salvar horários da ${emp.prefixo}: ${error.message}`)
-    } else {
-        const statusFrota =
-            statusParaSalvar === 'QTI BASE QAP' || statusParaSalvar === 'QTA'
-                ? 'DISPONIVEL'
-                : statusParaSalvar
-        await supabase.from('viaturas').update({ status: statusFrota }).eq('id', emp.viatura_id)
-
-        await registrarAuditoria({
-            perfil,
-            tabela: 'ocorrencia_viaturas',
-            registroId: emp.id,
-            acao: 'EDICAO',
-            campo: `TEMPOS_VTR_${emp.prefixo}`,
-            valorNovo: `STATUS:${statusParaSalvar} | ACION:${payloadVtr.h_acionamento || '--:--'} | SAÍDA:${payloadVtr.h_saida_base || '--:--'} | QTH:${payloadVtr.h_chegada_qth || '--:--'} | SAÚDE:${payloadVtr.h_chegada_saude || '--:--'} | ENC:${payloadVtr.h_encerramento || '--:--'}`,
-        })
-        setMensagemModal(
-            `Horários e status (${statusParaSalvar}) da viatura ${emp.prefixo} salvos.`
-        )
-        await carregarTudo({ silencioso: true })
-    }
-
-    setSalvandoSecao(false)
 }
 
 export async function executarDesvincularEmpenho({
@@ -649,9 +737,11 @@ export async function executarDesvincularEmpenho({
     normalizarRecursosSolicitados = null,
     carregarTudo,
 }) {
-    if (!podeEditarRadio || !emp) return
+    if (!podeEditarRadio || !emp?.id) return
+    const lockId = `QTA_${emp.id}`
+    if (empenhosEmOperacao.has(lockId)) return
 
-    const statusAtualEmp = String(emp.status_empenho || '').trim().toUpperCase()
+    const statusAtualEmp = normalizarStatusEmpenhoLimpo(emp.status_empenho)
     if (STATUS_BLOQUEADOS_QTA_LIXEIRA.has(statusAtualEmp)) {
         setMensagemModal?.(
             `QTA bloqueado pela lixeira para ${emp.prefixo} (${statusAtualEmp}): após chegada na unidade de saúde, o QTA exige chamado e aviso via rádio.`
@@ -659,6 +749,7 @@ export async function executarDesvincularEmpenho({
         return
     }
 
+    empenhosEmOperacao.add(lockId)
     setSalvandoSecao(true)
     setMensagemModal('')
 
@@ -667,31 +758,66 @@ export async function executarDesvincularEmpenho({
             ? horaAtualHhMm()
             : new Date().toTimeString().slice(0, 5)
 
+    const aceitouEmpenho = Boolean(emp.aceito_condutor)
+    const kmInicialLimpo = String(emp.km_saida || '').trim()
+    const kmFinalAtualLimpo = String(emp.km_chegada || '').trim()
+    const kmFinalResolvido = !aceitouEmpenho
+        ? (kmFinalAtualLimpo || kmInicialLimpo)
+        : kmFinalAtualLimpo
+
     try {
+        const updatesEmpQta = !aceitouEmpenho
+            ? {
+                status_empenho: 'FINALIZADA',
+                em_qta_orfao: false,
+                h_encerramento: emp.h_encerramento || horaQta,
+                km_chegada: kmFinalResolvido,
+                atualizado_em: new Date().toISOString(),
+            }
+            : {
+                status_empenho: 'QTA',
+                em_qta_orfao: false,
+                h_encerramento: emp.h_encerramento || horaQta,
+                km_chegada: kmFinalResolvido,
+                atualizado_em: new Date().toISOString(),
+            }
+
         const { error } = await supabase
             .from('ocorrencia_viaturas')
-            .update({
-                status_empenho: 'QTA',
-                h_encerramento: emp.h_encerramento || horaQta,
-                atualizado_em: new Date().toISOString(),
-            })
+            .update(updatesEmpQta)
             .eq('id', emp.id)
 
         if (!error) {
             if (emp.viatura_id) {
-                await supabase.from('viaturas').update({ status: 'DISPONIVEL' }).eq('id', emp.viatura_id)
+                const updatesVtrQta = { status: 'DISPONIVEL' }
+                if (!aceitouEmpenho && kmFinalResolvido) {
+                    updatesVtrQta.km_atual = kmFinalResolvido
+                }
+                await supabase.from('viaturas').update(updatesVtrQta).eq('id', emp.viatura_id)
             }
 
             if (ocorrenciaSelecionada && typeof normalizarRecursosSolicitados === 'function') {
+                const prefixoEmpUpper = String(emp.prefixo || '').trim().toUpperCase()
                 const listaAtual = normalizarRecursosSolicitados(ocorrenciaSelecionada.recursos_solicitados)
                 let proximaLista = listaAtual.map((req) => {
                     const vinculos = Array.isArray(req.recursos_empenhados_vinculados)
                         ? req.recursos_empenhados_vinculados
                         : []
                     const vinculosFiltrados = vinculos.filter((v) => v.empenho_id !== emp.id)
-                    if (vinculosFiltrados.length !== vinculos.length) {
+                    const viaturasVinc = Array.isArray(req.viaturas_vinculadas)
+                        ? req.viaturas_vinculadas.filter(
+                            (p) => String(p || '').trim().toUpperCase() !== prefixoEmpUpper
+                        )
+                        : []
+
+                    if (
+                        vinculosFiltrados.length !== vinculos.length ||
+                        viaturasVinc.length !== (req.viaturas_vinculadas || []).length
+                    ) {
                         return {
                             ...req,
+                            atendido: !aceitouEmpenho && vinculosFiltrados.length === 0 ? false : req.atendido,
+                            viaturas_vinculadas: viaturasVinc,
                             recursos_empenhados_vinculados: vinculosFiltrados,
                         }
                     }
@@ -757,20 +883,27 @@ export async function executarDesvincularEmpenho({
                 )
             }
 
-            await registrarAuditoria({
+            const resAud = await registrarAuditoria({
                 perfil,
                 tabela: 'ocorrencia_viaturas',
                 registroId: emp.id,
                 acao: 'EDICAO',
                 campo: 'EMPENHO_VTR_QTA',
                 valorAnterior: `${emp.prefixo} (${emp.status_empenho})`,
-                valorNovo: `${emp.prefixo} -> QTA`,
+                valorNovo: `${emp.prefixo} -> ${updatesEmpQta.status_empenho}${!aceitouEmpenho && kmFinalResolvido ? ` (KM FINAL ${kmFinalResolvido})` : ''}`,
             })
 
-            setMensagemModal(`Comando de QTA enviado para ${emp.prefixo} e solicitação restaurada quando aplicável.`)
+            setMensagemModal(
+                !resAud.ok
+                    ? `QTA enviado para ${emp.prefixo}, mas houve falha na gravação da auditoria.`
+                    : !aceitouEmpenho
+                        ? `QTA antes do aceite registrado para ${emp.prefixo}: status FINALIZADA, viatura DISPONIVEL (ENC ${updatesEmpQta.h_encerramento}${kmFinalResolvido ? ` • KM FINAL ${kmFinalResolvido}` : ''}).`
+                        : `Comando de QTA enviado para ${emp.prefixo} e solicitação restaurada quando aplicável.`
+            )
             await carregarTudo({ silencioso: true })
         }
     } finally {
+        empenhosEmOperacao.delete(lockId)
         setSalvandoSecao(false)
     }
 }
@@ -786,8 +919,11 @@ export async function executarSolicitarRemanejamento({
     setMensagemModal,
     carregarTudo,
 }) {
-    if (!podeEditarRadio || !empOrigem || !ocorrenciaDestino) return
-    const statusUpper = String(empOrigem.status_empenho || '').trim().toUpperCase()
+    if (!podeEditarRadio || !empOrigem?.id || !ocorrenciaDestino?.id) return
+    const lockId = `REM_SOL_${empOrigem.id}`
+    if (remanejamentosEmOperacao.has(lockId)) return
+
+    const statusUpper = normalizarStatusEmpenhoLimpo(empOrigem.status_empenho)
 
     if (!STATUS_PERMITIDOS_REMANEJAMENTO.has(statusUpper)) {
         setMensagemModal(
@@ -796,6 +932,7 @@ export async function executarSolicitarRemanejamento({
         return
     }
 
+    remanejamentosEmOperacao.add(lockId)
     setSalvandoSecao(true)
     setMensagemModal('')
 
@@ -827,7 +964,7 @@ export async function executarSolicitarRemanejamento({
             return
         }
 
-        await registrarAuditoria({
+        const resAud = await registrarAuditoria({
             perfil,
             tabela: 'viatura_remanejamentos',
             registroId: data?.remanejamento_id || empOrigem.id,
@@ -837,10 +974,13 @@ export async function executarSolicitarRemanejamento({
         })
 
         setMensagemModal(
-            `Solicitação de remanejamento da ${empOrigem.prefixo} enviada para aceite do condutor (#${ocorrenciaDestino.numero_ocorrencia || ocorrenciaDestino.id}).`
+            !resAud.ok
+                ? `Remanejamento da ${empOrigem.prefixo} solicitado, mas falhou na auditoria.`
+                : `Solicitação de remanejamento da ${empOrigem.prefixo} enviada para aceite do condutor (#${ocorrenciaDestino.numero_ocorrencia || ocorrenciaDestino.id}).`
         )
         await carregarTudo({ silencioso: true })
     } finally {
+        remanejamentosEmOperacao.delete(lockId)
         setSalvandoSecao(false)
     }
 }
@@ -855,6 +995,10 @@ export async function executarCancelarRemanejamento({
     carregarTudo,
 }) {
     if (!podeEditarRadio || !remanejamentoId) return
+    const lockId = `REM_CANC_${remanejamentoId}`
+    if (remanejamentosEmOperacao.has(lockId)) return
+
+    remanejamentosEmOperacao.add(lockId)
     setSalvandoSecao(true)
     setMensagemModal('')
 
@@ -869,7 +1013,7 @@ export async function executarCancelarRemanejamento({
             return
         }
 
-        await registrarAuditoria({
+        const resAud = await registrarAuditoria({
             perfil,
             tabela: 'viatura_remanejamentos',
             registroId: remanejamentoId,
@@ -878,9 +1022,14 @@ export async function executarCancelarRemanejamento({
             valorNovo: `Remanejamento ${prefixo ? `da ${prefixo} ` : ''}cancelado pela central; estado anterior restaurado.`,
         })
 
-        setMensagemModal('Remanejamento cancelado pela central. Estado anterior restaurado no aplicativo e na fila.')
+        setMensagemModal(
+            !resAud.ok
+                ? 'Remanejamento cancelado pela central, mas falhou na gravação da auditoria.'
+                : 'Remanejamento cancelado pela central. Estado anterior restaurado no aplicativo e na fila.'
+        )
         await carregarTudo({ silencioso: true })
     } finally {
+        remanejamentosEmOperacao.delete(lockId)
         setSalvandoSecao(false)
     }
 }
@@ -899,96 +1048,121 @@ export async function executarSalvarRadio({
     horaAtualHhMm,
     carregarTudo,
 }) {
-    if (!podeEditarRadio || !ocorrenciaSelecionada || !editRadio) return
+    if (!podeEditarRadio || !ocorrenciaSelecionada?.id || !editRadio) return
+    const lockId = `RADIO_${ocorrenciaSelecionada.id}`
+    if (empenhosEmOperacao.has(lockId)) return
+
+    empenhosEmOperacao.add(lockId)
     setSalvandoSecao(true)
     setMensagemModal('')
 
-    const statusFinal = statusForcado || editRadio.status_ocorrencia || 'PENDENTE'
+    try {
+        const statusFinal = statusForcado || editRadio.status_ocorrencia || 'PENDENTE'
 
-    if (statusFinal === 'FINALIZADA') {
-        const bloqueios = (empenhosDaOcorrencia || []).filter((emp) => {
-            const stEmp = String(emp.status_empenho || '').trim().toUpperCase()
-            if (STATUS_EMPENHO_LIBERADOS_FINALIZACAO.has(stEmp)) return false
+        if (statusFinal === 'FINALIZADA') {
+            const bloqueios = (empenhosDaOcorrencia || []).filter((emp) => {
+                const stEmp = normalizarStatusEmpenhoLimpo(emp.status_empenho)
+                if (STATUS_EMPENHO_LIBERADOS_FINALIZACAO.has(stEmp)) return false
 
-            const vtrFro = Array.isArray(viaturas)
-                ? viaturas.find(
-                    (v) =>
-                        (emp.viatura_id && v.id === emp.viatura_id) ||
-                        (emp.prefixo && String(v.prefixo || '').trim().toUpperCase() === String(emp.prefixo || '').trim().toUpperCase())
+                const vtrFro = Array.isArray(viaturas)
+                    ? viaturas.find(
+                        (v) =>
+                            (emp.viatura_id && v.id === emp.viatura_id) ||
+                            (emp.prefixo && String(v.prefixo || '').trim().toUpperCase() === String(emp.prefixo || '').trim().toUpperCase())
+                    )
+                    : null
+                const stFro = normalizarStatusEmpenhoLimpo(vtrFro?.status)
+                if (STATUS_FROTA_BAIXADA.has(stFro)) return false
+
+                return true
+            })
+
+            if (bloqueios.length > 0) {
+                const listaBloqueios = bloqueios
+                    .map((emp) => `${emp.prefixo} (${String(emp.status_empenho || 'EMPENHADA').trim().toUpperCase()})`)
+                    .join(', ')
+                setMensagemModal(
+                    `Não é possível finalizar a ocorrência: existem viaturas ainda empenhadas fora de FINALIZADA/ENCERRADA/BAIXADA: ${listaBloqueios}.`
                 )
-                : null
-            const stFro = String(vtrFro?.status || '').trim().toUpperCase()
-            if (STATUS_FROTA_BAIXADA.has(stFro)) return false
-
-            return true
-        })
-
-        if (bloqueios.length > 0) {
-            const listaBloqueios = bloqueios
-                .map((emp) => `${emp.prefixo} (${String(emp.status_empenho || 'EMPENHADA').toUpperCase()})`)
-                .join(', ')
-            setMensagemModal(
-                `Não é possível finalizar a ocorrência: existem viaturas ainda empenhadas fora de FINALIZADA/ENCERRADA/BAIXADA: ${listaBloqueios}.`
-            )
-            setSalvandoSecao(false)
-            return
-        }
-    }
-
-    const payload = {
-        status_ocorrencia: statusFinal,
-        codigo_j: (editRadio.codigo_j || '').trim().toUpperCase(),
-        codigo_qta: (editRadio.codigo_qta || '').trim().toUpperCase(),
-        observacao_radio: (editRadio.observacao_radio || '').trim(),
-        atualizado_em: new Date().toISOString(),
-    }
-
-    const { error } = await supabase
-        .from('ocorrencias')
-        .update(payload)
-        .eq('id', ocorrenciaSelecionada.id)
-
-    if (error) {
-        setMensagemModal(`Erro ao salvar despacho do Rádio: ${error.message}`)
-    } else {
-        if (statusFinal === 'FINALIZADA' || statusFinal === 'CANCELADA') {
-            const horaEnc = horaAtualHhMm()
-            for (const emp of empenhosDaOcorrencia) {
-                if (
-                    emp.status_empenho !== 'QTI BASE QAP' &&
-                    emp.status_empenho !== 'QTA' &&
-                    emp.status_empenho !== 'CONCLUIDA' &&
-                    emp.status_empenho !== 'FINALIZADA'
-                ) {
-                    await supabase
-                        .from('ocorrencia_viaturas')
-                        .update({
-                            status_empenho: statusFinal === 'CANCELADA' ? 'QTA' : 'CONCLUIDA',
-                            h_encerramento: emp.h_encerramento || horaEnc,
-                            atualizado_em: new Date().toISOString(),
-                        })
-                        .eq('id', emp.id)
-
-                    await supabase.from('viaturas').update({ status: 'DISPONIVEL' }).eq('id', emp.viatura_id)
-                }
+                return
             }
         }
 
-        await registrarAlteracoesEmLote({
-            perfil,
-            tabela: 'ocorrencias',
-            registroId: ocorrenciaSelecionada.id,
-            anterior: ocorrenciaSelecionada,
-            novo: payload,
-            campos: ['status_ocorrencia', 'codigo_j', 'codigo_qta', 'observacao_radio'],
-        })
+        const payload = {
+            status_ocorrencia: statusFinal,
+            codigo_j: (editRadio.codigo_j || '').trim().toUpperCase(),
+            codigo_qta: (editRadio.codigo_qta || '').trim().toUpperCase(),
+            observacao_radio: (editRadio.observacao_radio || '').trim(),
+            atualizado_em: new Date().toISOString(),
+        }
 
-        setEditRadio((prev) => (prev ? { ...prev, status_ocorrencia: statusFinal } : prev))
-        setMensagemModal(`Registro do Rádio Operador salvo (${statusFinal}).`)
-        await carregarTudo({ silencioso: true })
+        const { error } = await supabase
+            .from('ocorrencias')
+            .update(payload)
+            .eq('id', ocorrenciaSelecionada.id)
+
+        if (error) {
+            setMensagemModal(`Erro ao salvar despacho do Rádio: ${error.message}`)
+        } else {
+            if (statusFinal === 'FINALIZADA' || statusFinal === 'CANCELADA') {
+                const horaEnc = horaAtualHhMm()
+                for (const emp of empenhosDaOcorrencia) {
+                    const stEmpLimpo = normalizarStatusEmpenhoLimpo(emp.status_empenho)
+                    if (
+                        stEmpLimpo !== 'QTI BASE QAP' &&
+                        stEmpLimpo !== 'QTA' &&
+                        stEmpLimpo !== 'CONCLUIDA' &&
+                        stEmpLimpo !== 'FINALIZADA'
+                    ) {
+                        const aceitouEmp = Boolean(emp.aceito_condutor)
+                        const kmInicialEmp = String(emp.km_saida || '').trim()
+                        const kmFinalEmp = String(emp.km_chegada || '').trim()
+                        const kmFinalParaGravar =
+                            statusFinal === 'CANCELADA' && !aceitouEmp
+                                ? (kmFinalEmp || kmInicialEmp)
+                                : emp.km_chegada
+
+                        await supabase
+                            .from('ocorrencia_viaturas')
+                            .update({
+                                status_empenho: statusFinal === 'CANCELADA' ? 'QTA' : 'CONCLUIDA',
+                                em_qta_orfao: false,
+                                h_encerramento: emp.h_encerramento || horaEnc,
+                                km_chegada: kmFinalParaGravar,
+                                atualizado_em: new Date().toISOString(),
+                            })
+                            .eq('id', emp.id)
+
+                        const updatesVtrEnc = { status: 'DISPONIVEL' }
+                        if (statusFinal === 'CANCELADA' && !aceitouEmp && kmFinalParaGravar) {
+                            updatesVtrEnc.km_atual = kmFinalParaGravar
+                        }
+                        await supabase.from('viaturas').update(updatesVtrEnc).eq('id', emp.viatura_id)
+                    }
+                }
+            }
+
+            const resAud = await registrarAlteracoesEmLote({
+                perfil,
+                tabela: 'ocorrencias',
+                registroId: ocorrenciaSelecionada.id,
+                anterior: ocorrenciaSelecionada,
+                novo: payload,
+                campos: ['status_ocorrencia', 'codigo_j', 'codigo_qta', 'observacao_radio'],
+            })
+
+            setEditRadio((prev) => (prev ? { ...prev, status_ocorrencia: statusFinal } : prev))
+            setMensagemModal(
+                !resAud.ok
+                    ? `Registro do Rádio Operador salvo (${statusFinal}), mas houve falha na auditoria.`
+                    : `Registro do Rádio Operador salvo (${statusFinal}).`
+            )
+            await carregarTudo({ silencioso: true })
+        }
+    } finally {
+        empenhosEmOperacao.delete(lockId)
+        setSalvandoSecao(false)
     }
-
-    setSalvandoSecao(false)
 }
 
 export async function executarAlterarCorVtr({
@@ -1002,37 +1176,48 @@ export async function executarAlterarCorVtr({
     setMensagemModal,
     carregarTudo,
 }) {
-    if (!podeEditarRadio && !podeEditarRegulador) return
+    if ((!podeEditarRadio && !podeEditarRegulador) || !emp?.id) return
+    const lockId = `COR_${emp.id}_${corId}`
+    if (empenhosEmOperacao.has(lockId)) return
+
     const atual = normalizarCoresVtr(emp.vitimas_cores)
     const proximoValor = Math.max(0, (atual[corId] || 0) + delta)
     const novasCores = { ...atual, [corId]: proximoValor }
 
+    empenhosEmOperacao.add(lockId)
     setSalvandoSecao(true)
     setMensagemModal('')
 
-    const { error } = await supabase
-        .from('ocorrencia_viaturas')
-        .update({
-            vitimas_cores: novasCores,
-            atualizado_em: new Date().toISOString(),
-        })
-        .eq('id', emp.id)
+    try {
+        const { error } = await supabase
+            .from('ocorrencia_viaturas')
+            .update({
+                vitimas_cores: novasCores,
+                atualizado_em: new Date().toISOString(),
+            })
+            .eq('id', emp.id)
 
-    if (!error) {
-        await registrarAuditoria({
-            perfil,
-            tabela: 'ocorrencia_viaturas',
-            registroId: emp.id,
-            acao: 'EDICAO',
-            campo: `VITIMAS_${corId}_${emp.prefixo}`,
-            valorAnterior: String(atual[corId] || 0),
-            valorNovo: String(proximoValor),
-        })
-        await carregarTudo({ silencioso: true })
-    } else {
-        setMensagemModal(`Erro ao atualizar vítimas na ${emp.prefixo}: ${error.message}`)
+        if (!error) {
+            const resAud = await registrarAuditoria({
+                perfil,
+                tabela: 'ocorrencia_viaturas',
+                registroId: emp.id,
+                acao: 'EDICAO',
+                campo: `VITIMAS_${corId}_${emp.prefixo}`,
+                valorAnterior: String(atual[corId] || 0),
+                valorNovo: String(proximoValor),
+            })
+            if (!resAud.ok) {
+                setMensagemModal(`Vítimas atualizadas na ${emp.prefixo}, mas falhou na auditoria.`)
+            }
+            await carregarTudo({ silencioso: true })
+        } else {
+            setMensagemModal(`Erro ao atualizar vítimas na ${emp.prefixo}: ${error.message}`)
+        }
+    } finally {
+        empenhosEmOperacao.delete(lockId)
+        setSalvandoSecao(false)
     }
-    setSalvandoSecao(false)
 }
 
 export function renderizarPainelBalancoVitimas(
@@ -1043,7 +1228,7 @@ export function renderizarPainelBalancoVitimas(
     const balanco = calcularBalancoVitimas(oc, empenhosDaOc)
     const isMultiplas = balanco.totalEstimado >= 2
     const empenhosAtivosBalanco = (empenhosDaOc || []).filter(
-        (emp) => (emp.status_empenho || '').toUpperCase() !== 'QTA'
+        (emp) => normalizarStatusEmpenhoLimpo(emp.status_empenho) !== 'QTA'
     )
 
     if (!isMultiplas && !oc.protocolo_imv && balanco.embarcadasVtr === 0) {

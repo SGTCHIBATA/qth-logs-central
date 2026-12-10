@@ -47,8 +47,8 @@ export default function FormNovaOcorrencia({
                                 type="button"
                                 onClick={() => setFormNova({ ...formNova, prioridade: prio.id })}
                                 className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold uppercase border cursor-pointer transition-all ${selecionada
-                                        ? prio.btnAtivo
-                                        : 'bg-qth-card text-slate-300 border-slate-600 hover:border-slate-400'
+                                    ? prio.btnAtivo
+                                    : 'bg-qth-card text-slate-300 border-slate-600 hover:border-slate-400'
                                     }`}
                             >
                                 {prio.label}
@@ -147,8 +147,8 @@ export default function FormNovaOcorrencia({
                                     setFormNova({ ...formNova, tipo_atendimento: nat })
                                 }}
                                 className={`py-2 px-3 rounded-lg text-xs font-extrabold uppercase border cursor-pointer transition-colors ${formNova.tipo_atendimento === nat
-                                        ? 'bg-qth-orange text-white border-qth-orange'
-                                        : 'bg-qth-card text-slate-300 border-slate-600 hover:border-slate-500'
+                                    ? 'bg-qth-orange text-white border-qth-orange'
+                                    : 'bg-qth-card text-slate-300 border-slate-600 hover:border-slate-500'
                                     }`}
                             >
                                 {nat}
@@ -168,8 +168,8 @@ export default function FormNovaOcorrencia({
                                 type="button"
                                 onClick={() => setFormNova({ ...formNova, tipo_local: loc })}
                                 className={`py-2 px-2 rounded-lg text-[11px] font-bold uppercase border cursor-pointer transition-colors ${formNova.tipo_local === loc
-                                        ? 'bg-qth-blue text-white border-blue-400'
-                                        : 'bg-qth-card text-slate-300 border-slate-600 hover:border-slate-500'
+                                    ? 'bg-qth-blue text-white border-blue-400'
+                                    : 'bg-qth-card text-slate-300 border-slate-600 hover:border-slate-500'
                                     }`}
                             >
                                 {loc}
@@ -194,8 +194,8 @@ export default function FormNovaOcorrencia({
                                     setFormNova({ ...formNova, tipo_via: via })
                                 }}
                                 className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer border ${formNova.tipo_via === via
-                                        ? 'bg-qth-orange/25 text-orange-200 border-qth-orange'
-                                        : 'bg-qth-bg text-slate-400 border-slate-700'
+                                    ? 'bg-qth-orange/25 text-orange-200 border-qth-orange'
+                                    : 'bg-qth-bg text-slate-400 border-slate-700'
                                     }`}
                             >
                                 {via}

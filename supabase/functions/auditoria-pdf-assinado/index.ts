@@ -139,6 +139,176 @@ function formatarDataHoraBr(iso?: string | null): string {
   return d.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })
 }
 
+function valorBranco(v: unknown): string {
+  if (v === null || v === undefined) return ''
+  if (typeof v === 'boolean') return v ? 'X' : ''
+  const s = String(v).trim()
+  if (!s || s === '-' || s === '—' || s.toLowerCase() === 'null' || s.toLowerCase() === 'undefined') {
+    return ''
+  }
+  return sanitizarTextoPdf(s)
+}
+
+function parseJsonSeguro(raw: unknown): Record<string, any> {
+  if (!raw) return {}
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, any>
+  const str = String(raw).trim()
+  if (!str) return {}
+  try {
+    const p = JSON.parse(str)
+    return p && typeof p === 'object' && !Array.isArray(p) ? p : {}
+  } catch {
+    return {}
+  }
+}
+
+function montarLinhasRasCiuenpFixas(
+  oc: any,
+  empsOc: any[],
+  rasRaw: any,
+  recursoSel: string,
+  pacienteKeySel: string,
+  pacienteLabelSel: string
+): string[] {
+  const rasObj = parseJsonSeguro(rasRaw)
+  const identCampos = parseJsonSeguro(rasObj?.identificacao?.campos || rasObj?.identificacao_campos || rasObj?.campos)
+  const xabcdeObj = parseJsonSeguro(rasObj?.xabcde)
+  const xMap = parseJsonSeguro(xabcdeObj?.x)
+  const bMap = parseJsonSeguro(xabcdeObj?.b)
+  const cMap = parseJsonSeguro(xabcdeObj?.c)
+  const extrasMap = parseJsonSeguro(xabcdeObj?.extras)
+  const obsMap = parseJsonSeguro(xabcdeObj?.obstetricia)
+
+  const vitaisArr: any[] = Array.isArray(rasObj?.sinais_vitais?.afericoes)
+    ? rasObj.sinais_vitais.afericoes
+    : []
+  const samplerMap = parseJsonSeguro(rasObj?.sampler?.campos)
+  const glasgowVals = parseJsonSeguro(rasObj?.glasgow?.vals)
+  const scqMeta = parseJsonSeguro(rasObj?.scq?.meta)
+  const scqFrente = parseJsonSeguro(rasObj?.scq?.frente)
+  const scqCostas = parseJsonSeguro(rasObj?.scq?.costas)
+  const evCampos = parseJsonSeguro(rasObj?.evolucoes?.campos)
+  const sbarCampos = parseJsonSeguro(rasObj?.sbar?.campos)
+  const gastosItens = parseJsonSeguro(rasObj?.gastos?.itens)
+  const recusaCampos = parseJsonSeguro(rasObj?.recusa_destino?.campos)
+  const recDestino = parseJsonSeguro(rasObj?.recusa_destino?.recebimento_destino)
+
+  const empPrincipal = empsOc[0] || {}
+  const nOc = valorBranco(oc?.numero_ocorrencia)
+  const dataOc = valorBranco(oc?.criado_em ? formatarDataHoraBr(oc.criado_em) : '')
+  const unidade = valorBranco(recursoSel || empPrincipal?.prefixo || oc?.viatura)
+  const pacKey = valorBranco(pacienteKeySel)
+  const pacNome = valorBranco(identCampos?.nome || pacienteLabelSel || oc?.nome_paciente)
+
+  const linhas: string[] = [
+    '================================================================================',
+    'REGISTRO DE ATENDIMENTO SISTEMATIZADO (RAS) - SAMU 192 NOROESTE - PR (CIUENP)',
+    `ESCOPO: OC #${nOc} | RECURSO: ${unidade} | PACIENTE: ${pacKey} ${pacNome}`.trim(),
+    `N OCORRENCIA: ${nOc}          DATA: ${dataOc}`,
+    `UNIDADE: ${unidade}     HORARIO ACIONAMENTO: ${valorBranco(empPrincipal?.h_acionamento || oc?.h_acionamento)}`,
+    `J9: ${valorBranco(empPrincipal?.h_saida_base)}  J10: ${valorBranco(empPrincipal?.h_chegada_qth)}  J9: ${valorBranco(empPrincipal?.h_saida_qth)}  J10: ${valorBranco(empPrincipal?.h_chegada_saude)}  J11: ${valorBranco(empPrincipal?.h_saida_saude)}  J12: ${valorBranco(empPrincipal?.h_encerramento)}`,
+    `MEDICO: ${valorBranco(recDestino?.passa_medico_nome)}        ENFERMEIRO: ${valorBranco(recDestino?.passa_enfermeiro_nome)}`,
+    `CONDUTOR SOCORRISTA: ${valorBranco(oc?.condutor_nome || empPrincipal?.condutor_nome)}        TECNICO DE ENFERMAGEM: ${valorBranco(recDestino?.passa_tecnico_nome)}`,
+    `PACIENTE: ${pacNome}`,
+    `DN: ${valorBranco(identCampos?.dn)}     IDADE: ${valorBranco(identCampos?.idade || oc?.idade_paciente)}     SEXO: ${valorBranco(identCampos?.sexo || oc?.sexo_paciente)}     RG/CPF: ${valorBranco(identCampos?.rg_cpf)}`,
+    `ENDERECO DA OCORRENCIA: ${valorBranco(oc?.endereco || oc?.logradouro || oc?.via1)}     BAIRRO: ${valorBranco(oc?.bairro)}`,
+    `PONTO DE REFERENCIA: ${valorBranco(oc?.ponto_referencia)}     CIDADE: ${valorBranco(oc?.cidade_urb || oc?.rodovia_cidade)}`,
+    `QUADRO CLINICO: ${valorBranco(oc?.motivo || oc?.quadro_clinico)}`,
+    '--- AVALIACAO PRIMARIA (XABCDE) & OBSTETRICIA ---',
+    `X HEMORRAGIA GRAVE: Exsanguinante[${valorBranco(xMap['Exsanguinante'])}] Comp.Direta[${valorBranco(xMap['Comp. Direta'])}] Preenchimento[${valorBranco(xMap['Preenchimento'])}] Torniquete[${valorBranco(xMap['Torniquete'])}] Hora:${valorBranco(extrasMap?.hora_torniquete)}`,
+    `A VIAS AEREAS: ${valorBranco(extrasMap?.a)}`,
+    `B VENTILACAO: Eupneico[${valorBranco(bMap['Eupneico'])}] Bradipneico[${valorBranco(bMap['Bradipneico'])}] Taquipneico[${valorBranco(bMap['Taquipneico'])}] Apneia[${valorBranco(bMap['Apneia'])}] Ausculta:${valorBranco(extrasMap?.ausculta)}`,
+    `C CIRCULACAO: Regular[${valorBranco(cMap['Regular'])}] Irregular[${valorBranco(cMap['Irregular'])}] Ausente[${valorBranco(cMap['Ausente'])}] Cheio[${valorBranco(cMap['Cheio'])}] Fino[${valorBranco(cMap['Fino'])}]`,
+    `D NEUROLOGICO: ${valorBranco(extrasMap?.d)}`,
+    `OBSTETRICIA: G[${valorBranco(obsMap?.g)}]  A[${valorBranco(obsMap?.a)}]  P[${valorBranco(obsMap?.p)}]  IG:${valorBranco(obsMap?.ig)} sem  C[${valorBranco(obsMap?.c)}]  BCF:${valorBranco(obsMap?.bcf)}`,
+    '--- AVALIACAO SECUNDARIA: SINAIS VITAIS & S.A.M.P.L.E.R ---',
+  ]
+
+  const totalAfericoes = Math.max(3, vitaisArr.length)
+  for (let i = 0; i < totalAfericoes; i++) {
+    const af = vitaisArr[i] || {}
+    linhas.push(
+      `AF#${i + 1} HORA:${valorBranco(af?.horario)} PA:${valorBranco(af?.pa)} FC:${valorBranco(af?.fc)} FR:${valorBranco(af?.fr)} SpO2:${valorBranco(af?.spo2)} TEMP:${valorBranco(af?.temp)} HGT:${valorBranco(af?.hgt)} GLASGOW:${valorBranco(af?.glasgow)}`
+    )
+  }
+
+  for (const letra of ['S', 'A', 'M', 'P', 'L', 'E']) {
+    linhas.push(`${letra}: ${valorBranco(samplerMap[letra])}`)
+  }
+
+  linhas.push('--- EVOLUCOES, CONDUTAS & PRESCRICAO ---')
+  linhas.push(`EVOLUCAO E CONDUTA DE ENFERMAGEM: ${valorBranco(evCampos?.enfermagem)}`)
+  linhas.push(`EVOLUCAO E CONDUTA MEDICA: ${valorBranco(evCampos?.medica)}`)
+  linhas.push(`PRESCRICAO: ${valorBranco(evCampos?.prescricao)}`)
+
+  linhas.push('--- RECUSA, ASSINATURAS & RECEBIMENTO NA UNIDADE DE DESTINO ---')
+  linhas.push(
+    `RECUSA DE: ${valorBranco(recusaCampos?.recusa)} | EU: ${valorBranco(recusaCampos?.recusa_nome_paciente)} | RG: ${valorBranco(recusaCampos?.recusa_rg_paciente)} | DATA: ${valorBranco(recusaCampos?.recusa_data)} | HORA: ${valorBranco(recusaCampos?.recusa_hora)}`
+  )
+  linhas.push(
+    `TESTEMUNHA: ${valorBranco(recusaCampos?.recusa_nome_testemunha)} | RG: ${valorBranco(recusaCampos?.recusa_rg_testemunha)}`
+  )
+  linhas.push(
+    `DESTINO: ${valorBranco(recDestino?.unidade_saude_nome || recusaCampos?.destino)} | MUNICIPIO/UF: ${valorBranco(recDestino?.unidade_saude_municipio)}/${valorBranco(recDestino?.unidade_saude_uf)} | HORA: ${valorBranco(recusaCampos?.recusa_hora)}`
+  )
+  linhas.push(
+    `RECEBE ENFERMEIRO: ${valorBranco(recDestino?.recebe_enfermeiro_nome)} COREN:${valorBranco(recDestino?.recebe_enfermeiro_coren)}/${valorBranco(recDestino?.recebe_enfermeiro_uf)}`
+  )
+  linhas.push(
+    `RECEBE MEDICO: ${valorBranco(recDestino?.recebe_medico_nome)} CRM:${valorBranco(recDestino?.recebe_medico_crm)}/${valorBranco(recDestino?.recebe_medico_uf)}`
+  )
+  linhas.push(
+    `RECEBE TECNICO: ${valorBranco(recDestino?.recebe_tecnico_nome)} COREN:${valorBranco(recDestino?.recebe_tecnico_coren)}/${valorBranco(recDestino?.recebe_tecnico_uf)}`
+  )
+  linhas.push('Atualizado em Fevereiro de 2026')
+
+  linhas.push('--- CONTROLE DE GASTOS DO ATENDIMENTO ---')
+  const itensGasto = [
+    'Abocath', 'Agulha', 'Alcool Swab', 'Equipo', 'Polifix', 'Seringa (mL)',
+    'Fitas HGT', 'Lancetas', 'Gorro', 'Kit Paramentacao', 'Luva Proc. P/M/G',
+    'Luva Esteril', 'Mascara N95', 'Cateter Oculos', 'Eletrodos', 'Pas DEA',
+    'S.F. 0,9% (mL)', 'S. Ringer Lactato', 'Gaze / Curativo', 'Medicacoes',
+  ]
+  for (const item of itensGasto) {
+    const q = valorBranco(
+      gastosItens[item] ??
+      gastosItens[
+        item
+          .replace('Alcool', 'Álcool')
+          .replace('Mascara', 'Máscara')
+          .replace('Esteril', 'Estéril')
+          .replace('Oculos', 'Óculos')
+          .replace('Pas', 'Pás')
+          .replace('Medicacoes', 'Medicações')
+      ]
+    )
+    linhas.push(`QUANT: ${q.padEnd(4, ' ')} | ${item}`)
+  }
+
+  linhas.push('--- FERRAMENTA SBAR ---')
+  linhas.push(`S - SITUACAO: ${valorBranco(sbarCampos?.S)}`)
+  linhas.push(`B - BREVE HISTORICO: ${valorBranco(sbarCampos?.B)}`)
+  linhas.push(`A - AVALIACAO: ${valorBranco(sbarCampos?.A)}`)
+  linhas.push(`R - RECOMENDACAO: ${valorBranco(sbarCampos?.R)}`)
+
+  const regioesMarcadas = [
+    ...Object.entries(scqFrente).filter(([, v]) => Boolean(v)).map(([k]) => `FRENTE:${k}`),
+    ...Object.entries(scqCostas).filter(([, v]) => Boolean(v)).map(([k]) => `COSTAS:${k}`),
+  ].join(', ')
+
+  linhas.push('--- ESCALA DE COMA DE GLASGOW & CALCULO SCQ (REGRA DOS NOVE) ---')
+  linhas.push(
+    `GLASGOW: ${valorBranco(glasgowVals?.total)} (Ocular:${valorBranco(glasgowVals?.ocular)} Verbal:${valorBranco(glasgowVals?.verbal)} Motora:${valorBranco(glasgowVals?.motora)} Pupila:${valorBranco(glasgowVals?.pupila)})`
+  )
+  linhas.push(
+    `SCQ PERFIL: ${valorBranco(scqMeta?.perfil)} | %SCQ: ${valorBranco(scqMeta?.pct_scq)} | PESO(KG): ${valorBranco(scqMeta?.peso_kg || identCampos?.peso_kg)} | REGIOES: ${regioesMarcadas}`
+  )
+  linhas.push('Form. Parkland: 2 a 4ml x %scq x Peso (kg) em 24hs')
+  linhas.push('================================================================================')
+
+  return linhas
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders })
@@ -240,6 +410,10 @@ Deno.serve(async (req: Request) => {
       ? body.ocorrenciaIds.map((id: unknown) => String(id)).filter(Boolean).slice(0, 300)
       : []
     const ocorrenciaDetalheId = body?.ocorrenciaDetalheId ? String(body.ocorrenciaDetalheId) : null
+    const rasRecursoSel = String(body?.rasRecurso || '')
+    const rasPacienteKeySel = String(body?.rasPacienteKey || '')
+    const rasPacienteLabelSel = String(body?.rasPacienteLabel || '')
+    const rasDadosPayload = body?.rasDados
 
     let queryOc = adminClient
       .from('ocorrencias')
@@ -301,6 +475,9 @@ Deno.serve(async (req: Request) => {
       emitidoEmIso,
       auditor: { id: perfil.id, nome: auditorNome, cargo, matricula: auditorMatricula, email: auditorEmail },
       filtrosResumo,
+      rasSelecionadaId: body?.rasSelecionadaId || null,
+      rasRecurso: rasRecursoSel || null,
+      rasPacienteKey: rasPacienteKeySel || null,
       ocorrencias: ocorrencias.map((o: any) => ({
         id: o.id,
         numero_ocorrencia: o.numero_ocorrencia,
@@ -333,7 +510,6 @@ Deno.serve(async (req: Request) => {
     const marginBottom = 46
 
     function aplicarMarcaDaguaECabecalho(page: any, numeroPagina: number) {
-      // Marca d'agua diagonal repetida contra adulteracao visual/impressa
       const wmTexto = `QTH LOGS • AUDITORIA SOMENTE LEITURA • ${codigoVerificacao} • ${auditorNome}`
       for (const yPos of [150, 310, 470]) {
         page.drawText(sanitizarTextoPdf(wmTexto), {
@@ -347,7 +523,6 @@ Deno.serve(async (req: Request) => {
         })
       }
 
-      // Cabecalho superior
       page.drawText('QTH LOGS - RELATORIO OFICIAL DE AUDITORIA OPERACIONAL (SOMENTE LEITURA)', {
         x: marginX,
         y: pageHeight - marginTop,
@@ -389,7 +564,6 @@ Deno.serve(async (req: Request) => {
         color: rgb(0.91, 0.34, 0.04),
       })
 
-      // Rodape com hash dos dados e instrucao de conferencia
       page.drawLine({
         start: { x: marginX, y: marginBottom - 10 },
         end: { x: pageWidth - marginX, y: marginBottom - 10 },
@@ -438,7 +612,44 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    // Cabecalho da tabela de ocorrencias
+    const ocDet =
+      ocorrencias.find((o: any) => o.id === ocorrenciaDetalheId) || ocorrencias[0] || null
+
+    // 1. RAS INDIVIDUALIZADA (ANTES DOS LOGS), QUANDO HOUVER OCORRENCIA/RAS SELECIONADA
+    if (ocDet && (ocorrenciaDetalheId || body?.rasSelecionadaId || rasDadosPayload || rasRecursoSel || rasPacienteKeySel)) {
+      const empsOcDet = empenhos.filter((e: any) => e.ocorrencia_id === ocDet.id)
+      const linhasRas = montarLinhasRasCiuenpFixas(
+        ocDet,
+        empsOcDet,
+        rasDadosPayload || ocDet?.ras_dados || ocDet?.ras_json,
+        rasRecursoSel,
+        rasPacienteKeySel,
+        rasPacienteLabelSel
+      )
+
+      for (const linhaBruta of linhasRas) {
+        const linhas = quebrarLinhas(linhaBruta, 136)
+        const ehTitulo = linhaBruta.startsWith('REGISTRO DE ATENDIMENTO') || linhaBruta.startsWith('--- ')
+        for (const linha of linhas) {
+          garantirEspaco(11.5)
+          paginaAtual.drawText(linha, {
+            x: marginX + 2,
+            y: cursorY - 7,
+            size: ehTitulo ? 7.6 : 7.0,
+            font: ehTitulo ? fontBold : fontRegular,
+            color: linhaBruta.startsWith('REGISTRO DE ATENDIMENTO')
+              ? rgb(0.91, 0.34, 0.04)
+              : rgb(0.12, 0.16, 0.23),
+          })
+          cursorY -= 10.5
+        }
+      }
+
+      garantirEspaco(18)
+      cursorY -= 8
+    }
+
+    // 2. LOGS GERAIS / TABELA E FLUXO CRONOLOGICO (APOS A RAS, NO FINAL)
     paginaAtual.drawRectangle({
       x: marginX,
       y: cursorY - 14,
@@ -548,16 +759,12 @@ Deno.serve(async (req: Request) => {
       cursorY -= 15
     }
 
-    // Secao detalhada da ocorrencia selecionada (se informada)
-    const ocDet =
-      ocorrencias.find((o: any) => o.id === ocorrenciaDetalheId) || ocorrencias[0] || null
-
     if (ocDet) {
       garantirEspaco(42)
       cursorY -= 10
       paginaAtual.drawText(
         sanitizarTextoPdf(
-          `FLUXO CRONOLOGICO DETALHADO - OCORRENCIA #${ocDet.numero_ocorrencia || 'S/N'} (${ocDet.status_ocorrencia || '-'})`
+          `FLUXO CRONOLOGICO DETALHADO (LOGS) - OCORRENCIA #${ocDet.numero_ocorrencia || 'S/N'} (${ocDet.status_ocorrencia || '-'})`
         ),
         {
           x: marginX,

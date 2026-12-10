@@ -42,6 +42,20 @@ function normalizarArrayJson(val) {
   return []
 }
 
+function parsearObjetoJsonSeguro(val) {
+  if (!val) return null
+  if (typeof val === 'object' && !Array.isArray(val)) return val
+  if (typeof val === 'string' && val.trim()) {
+    try {
+      const parsed = JSON.parse(val)
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
 function formatarDataHoraPtBr(isoStr) {
   if (!isoStr) return '—'
   const d = new Date(isoStr)
@@ -97,6 +111,43 @@ function montarEnderecoLegivel(oc) {
   return urb || '—'
 }
 
+export async function salvarRasIndividualizada({
+  ocorrenciaId,
+  recurso,
+  pacienteKey,
+  dadosJson,
+  pacienteLabel = null,
+  viaturaId = null,
+  instituicaoId = null,
+  sincronizadoFinal = false,
+} = {}) {
+  if (!ocorrenciaId) {
+    throw new Error('ocorrenciaId é obrigatório para salvar a RAS individualizada.')
+  }
+
+  const payloadString =
+    typeof dadosJson === 'string'
+      ? dadosJson
+      : JSON.stringify(dadosJson ?? {})
+
+  const { data, error } = await supabase.rpc('salvar_ras_individualizada', {
+    p_ocorrencia_id: ocorrenciaId,
+    p_recurso: String(recurso || 'RECURSO').trim().toUpperCase(),
+    p_paciente_key: String(pacienteKey || 'PAC_1').trim().toUpperCase(),
+    p_dados_json: payloadString,
+    p_paciente_label: pacienteLabel ? String(pacienteLabel).trim() : null,
+    p_viatura_id: viaturaId || null,
+    p_instituicao_id: instituicaoId || null,
+    p_sincronizado_final: Boolean(sincronizadoFinal),
+  })
+
+  if (error) {
+    throw new Error(error.message || 'Erro ao salvar RAS individualizada no Supabase.')
+  }
+
+  return data
+}
+
 export function montarLinhaDoTempoOcorrencia({
   ocorrencia,
   empenhos = [],
@@ -112,7 +163,7 @@ export function montarLinhaDoTempoOcorrencia({
       timestamp: ocorrencia.criado_em,
       timestampFormatado: formatarDataHoraPtBr(ocorrencia.criado_em),
       categoria: 'ABERTURA TARM',
-      origem: 'CENTRAL_WEB',
+      origem: 'PAINEL_WEB',
       autor: ocorrencia.criado_por_nome || 'TARM',
       descricao: `Ocorrência #${ocorrencia.numero_ocorrencia || 'S/N'} registrada (${ocorrencia.tipo_atendimento || 'PRIMÁRIO'}) • Motivo: ${ocorrencia.motivo || '—'} • Prioridade: ${ocorrencia.prioridade || 'MEDIA'}`,
     })
@@ -123,7 +174,7 @@ export function montarLinhaDoTempoOcorrencia({
       timestamp: ocorrencia.imv_ativado_em,
       timestampFormatado: formatarDataHoraPtBr(ocorrencia.imv_ativado_em),
       categoria: 'PROTOCOLO IMV',
-      origem: 'CENTRAL_WEB',
+      origem: 'PAINEL_WEB',
       autor: ocorrencia.imv_ativado_por || 'REGULAÇÃO',
       descricao: 'Protocolo de Múltiplas Vítimas (IMV) ativado na ocorrência.',
     })
@@ -136,7 +187,7 @@ export function montarLinhaDoTempoOcorrencia({
         timestamp: baseTs,
         timestampFormatado: formatarDataHoraPtBr(baseTs),
         categoria: 'EMPENHO VTR',
-        origem: 'CENTRAL_WEB',
+        origem: 'PAINEL_WEB',
         autor: emp.empenhado_por_nome || 'RÁDIO OPERADOR',
         descricao: `Recurso ${emp.prefixo || 'VTR'} empenhado com status inicial ${emp.status_empenho || 'ACIONADA'}${emp.h_acionamento ? ` (Acionamento: ${emp.h_acionamento})` : ''}.`,
       })
@@ -196,7 +247,7 @@ export function montarLinhaDoTempoOcorrencia({
         timestamp: evo.criado_em,
         timestampFormatado: formatarDataHoraPtBr(evo.criado_em),
         categoria: `EVOLUÇÃO (${evo.origem_aba || 'REGULADOR'})`,
-        origem: 'CENTRAL_WEB',
+        origem: 'PAINEL_WEB',
         autor: evo.autor_nome
           ? `${evo.autor_nome}${evo.autor_cargo ? ` (${evo.autor_cargo})` : ''}`
           : 'REGULAÇÃO',
@@ -214,7 +265,7 @@ export function montarLinhaDoTempoOcorrencia({
         timestamp: rem.solicitado_em,
         timestampFormatado: formatarDataHoraPtBr(rem.solicitado_em),
         categoria: 'REMANEJAMENTO SOLICITADO',
-        origem: 'CENTRAL_WEB',
+        origem: 'PAINEL_WEB',
         autor: rem.solicitado_por_nome || 'CENTRAL',
         descricao: `Remanejamento da viatura ${rem.prefixo || ''} (Status: ${rem.status || '—'})${rem.motivo_central ? ` • Motivo: ${rem.motivo_central}` : ''}${rem.km_transicao ? ` • KM: ${rem.km_transicao}` : ''}.`,
       })
@@ -278,6 +329,7 @@ export async function carregarDadosAuditoriaSomenteLeitura({
       instituicoes: [],
       logsAuditoria: [],
       auditLogs: [],
+      rasAtendimentos: [],
     }
   }
 
@@ -320,6 +372,7 @@ export async function carregarDadosAuditoriaSomenteLeitura({
   let remanejamentos = []
   let logsAuditoria = []
   let auditLogs = []
+  let rasAtendimentos = []
 
   if (instIdLimpo) {
     if (idsOcorrencias.length > 0) {
@@ -327,7 +380,7 @@ export async function carregarDadosAuditoriaSomenteLeitura({
         .map((id) => `ocorrencia_origem_id.eq.${id},ocorrencia_destino_id.eq.${id}`)
         .join(',')
 
-      const [empRes, evoRes, remRes, logsRes, auditRes] = await Promise.all([
+      const [empRes, evoRes, remRes, logsRes, auditRes, rasRes] = await Promise.all([
         supabase
           .from('ocorrencia_viaturas')
           .select('*')
@@ -358,6 +411,12 @@ export async function carregarDadosAuditoriaSomenteLeitura({
           .in('registro_id', idsOcorrenciasStr)
           .order('criado_em', { ascending: false })
           .limit(1000),
+        supabase
+          .from('ras_atendimentos')
+          .select('*')
+          .in('ocorrencia_id', idsOcorrencias)
+          .order('atualizado_em', { ascending: false })
+          .limit(1500),
       ])
 
       const erroDetalhes =
@@ -365,7 +424,8 @@ export async function carregarDadosAuditoriaSomenteLeitura({
         evoRes.error ||
         remRes.error ||
         logsRes.error ||
-        auditRes.error
+        auditRes.error ||
+        rasRes.error
 
       if (erroDetalhes) {
         throw new Error(erroDetalhes.message || 'Erro ao consultar detalhes de auditoria.')
@@ -376,9 +436,10 @@ export async function carregarDadosAuditoriaSomenteLeitura({
       remanejamentos = remRes.data || []
       logsAuditoria = logsRes.data || []
       auditLogs = auditRes.data || []
+      rasAtendimentos = rasRes.data || []
     }
   } else {
-    const [empRes, evoRes, remRes, logsRes, auditRes] = await Promise.all([
+    const [empRes, evoRes, remRes, logsRes, auditRes, rasRes] = await Promise.all([
       supabase
         .from('ocorrencia_viaturas')
         .select('*')
@@ -404,6 +465,11 @@ export async function carregarDadosAuditoriaSomenteLeitura({
         .select('*')
         .order('criado_em', { ascending: false })
         .limit(1000),
+      supabase
+        .from('ras_atendimentos')
+        .select('*')
+        .order('atualizado_em', { ascending: false })
+        .limit(1500),
     ])
 
     const erroDetalhes =
@@ -411,7 +477,8 @@ export async function carregarDadosAuditoriaSomenteLeitura({
       evoRes.error ||
       remRes.error ||
       logsRes.error ||
-      auditRes.error
+      auditRes.error ||
+      rasRes.error
 
     if (erroDetalhes) {
       throw new Error(erroDetalhes.message || 'Erro ao consultar dados de auditoria.')
@@ -422,6 +489,7 @@ export async function carregarDadosAuditoriaSomenteLeitura({
     remanejamentos = remRes.data || []
     logsAuditoria = logsRes.data || []
     auditLogs = auditRes.data || []
+    rasAtendimentos = rasRes.data || []
   }
 
   const mapaInstituicoes = new Map(instituicoes.map((i) => [i.id, i]))
@@ -469,6 +537,28 @@ export async function carregarDadosAuditoriaSomenteLeitura({
     auditPorOc.set(String(alog.registro_id), arr)
   }
 
+  const rasPorOc = new Map()
+  for (const ras of rasAtendimentos) {
+    if (!ras?.ocorrencia_id) continue
+    const arr = rasPorOc.get(String(ras.ocorrencia_id)) || []
+    const dadosObj = parsearObjetoJsonSeguro(ras.dados_json)
+    arr.push({
+      id: ras.id,
+      recurso: String(ras.recurso || 'RECURSO').trim().toUpperCase(),
+      pacienteKey: String(ras.paciente_key || 'PAC_1').trim().toUpperCase(),
+      paciente:
+        ras.paciente_label ||
+        dadosObj?.identificacao?.campos?.nome ||
+        ras.paciente_key ||
+        'PACIENTE',
+      sincronizado_final: Boolean(ras.sincronizado_final),
+      atualizado_em: ras.atualizado_em,
+      dados_json: ras.dados_json,
+      dados: dadosObj,
+    })
+    rasPorOc.set(String(ras.ocorrencia_id), arr)
+  }
+
   const ocorrenciasConsolidadas = ocorrencias.map((oc) => {
     const inst = mapaInstituicoes.get(oc.instituicao_id)
     const vtrPrincipal = mapaViaturas.get(oc.viatura_id)
@@ -477,6 +567,7 @@ export async function carregarDadosAuditoriaSomenteLeitura({
     const rems = remanejamentosPorOc.get(oc.id) || []
     const lAud = logsPorOc.get(String(oc.id)) || []
     const aAud = auditPorOc.get(String(oc.id)) || []
+    const rasRegistros = rasPorOc.get(String(oc.id)) || []
 
     const municipio =
       oc.cidade_urb ||
@@ -492,6 +583,7 @@ export async function carregarDadosAuditoriaSomenteLeitura({
           ...emps.map((e) => e.prefixo),
           vtrPrincipal?.prefixo,
           ...rems.map((r) => r.prefixo),
+          ...rasRegistros.map((r) => r.recurso),
         ]
           .map((p) => String(p || '').trim().toUpperCase())
           .filter(Boolean)
@@ -502,7 +594,7 @@ export async function carregarDadosAuditoriaSomenteLeitura({
       new Set(
         [
           ...lAud.map((l) => l.origem),
-          ...emps.map((e) => (e.aceito_condutor ? 'APP_CONDUTOR' : 'CENTRAL_WEB')),
+          ...emps.map((e) => (e.aceito_condutor ? 'APP_CONDUTOR' : 'PAINEL_WEB')),
           ...rems.map((r) => r.status),
         ]
           .map((o) => String(o || '').trim().toUpperCase())
@@ -531,6 +623,7 @@ export async function carregarDadosAuditoriaSomenteLeitura({
       remanejamentos: rems,
       logsAuditoria: lAud,
       auditLogs: aAud,
+      ras_registros: rasRegistros,
       linhaDoTempo,
       criadoEmFormatado: formatarDataHoraPtBr(oc.criado_em),
       atualizadoEmFormatado: formatarDataHoraPtBr(oc.atualizado_em),
@@ -543,5 +636,6 @@ export async function carregarDadosAuditoriaSomenteLeitura({
     instituicoes,
     logsAuditoria,
     auditLogs,
+    rasAtendimentos,
   }
 }

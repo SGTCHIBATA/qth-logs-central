@@ -1,6 +1,18 @@
 import { useEffect, useState, useMemo } from 'react'
 import { supabase } from '../lib/supabase'
 import { registrarAuditoria, registrarAlteracoesEmLote } from '../lib/auditoria'
+import {
+  exportarRelatorioInternoCsv,
+  exportarRelatorioInternoExcel,
+  exportarRelatorioInternoWord,
+  exportarRelatorioInternoPdfImpressao,
+} from '../utils/exportadoresRelatoriosInternos'
+import {
+  baixarModeloXlsxImportacao,
+  lerEValidarArquivoXlsxMassa,
+} from '../utils/importacaoXlsxMassa'
+import { criarItensTriagemImportacao } from '../utils/triagemImportacaoMassa'
+import TriagemImportacaoMassa from './TriagemImportacaoMassa'
 import SelectPesquisavel from './SelectPesquisavel'
 import FiltroMultiSelecao from './FiltroMultiSelecao'
 import cidadesData from '../data/cidades.json'
@@ -23,6 +35,12 @@ import {
   Power,
   Share2,
   Navigation,
+  Download,
+  Upload,
+  FileSpreadsheet,
+  FileText,
+  Printer,
+  Calendar,
 } from 'lucide-react'
 
 const TIPOS_VTR = ['USA', 'USB', 'MOTOLANCIA', 'AEROMEDICO', 'VIR', 'APOIO']
@@ -203,6 +221,17 @@ function gerarCredenciaisRecurso(prefixo, instituicaoObj) {
   }
 }
 
+function extrairChaveDataIso(vtr) {
+  const raw = vtr?.atualizado_em || vtr?.criado_em || ''
+  if (!raw) return ''
+  const dt = new Date(raw)
+  if (Number.isNaN(dt.getTime())) return String(raw).slice(0, 10)
+  const yyyy = dt.getFullYear()
+  const mm = String(dt.getMonth() + 1).padStart(2, '0')
+  const dd = String(dt.getDate()).padStart(2, '0')
+  return `${yyyy}-${mm}-${dd}`
+}
+
 export default function PainelFrota({ perfil }) {
   const [viaturas, setViaturas] = useState([])
   const [veiculos, setVeiculos] = useState([])
@@ -217,6 +246,7 @@ export default function PainelFrota({ perfil }) {
   const [editandoId, setEditandoId] = useState(null)
   const [vtrOriginal, setVtrOriginal] = useState(null)
   const [salvando, setSalvando] = useState(false)
+  const [statusRapidoEmAndamentoId, setStatusRapidoEmAndamentoId] = useState(null)
   const [erro, setErro] = useState('')
   const [credencialGerada, setCredencialGerada] = useState(null)
   const [copiado, setCopiado] = useState(false)
@@ -227,13 +257,16 @@ export default function PainelFrota({ perfil }) {
   const [salvandoSenha, setSalvandoSenha] = useState(false)
   const [erroSenha, setErroSenha] = useState('')
 
-  // Pesquisa global, filtros e proximidade da aba FROTA
+  // Pesquisa global, filtros, datas e proximidade da aba FROTA
   const [buscaTexto, setBuscaTexto] = useState('')
   const [chipGrupo, setChipGrupo] = useState('TODOS')
   const [escopoPool, setEscopoPool] = useState('UF') // 'UF' | 'REGIONAL' | 'SEDE'
   const [modoProximidade, setModoProximidade] = useState('NENHUM') // 'NENHUM' | 'SEDE' | 'ALVO'
   const [latAlvo, setLatAlvo] = useState('')
   const [lngAlvo, setLngAlvo] = useState('')
+  const [dataUnica, setDataUnica] = useState('')
+  const [dataInicio, setDataInicio] = useState('')
+  const [dataFim, setDataFim] = useState('')
   const [filtroStatuses, setFiltroStatuses] = useState([])
   const [filtroTipos, setFiltroTipos] = useState([])
   const [filtroInstituicoes, setFiltroInstituicoes] = useState([])
@@ -242,6 +275,13 @@ export default function PainelFrota({ perfil }) {
   const [filtroCidades, setFiltroCidades] = useState([])
   const [filtroEstados, setFiltroEstados] = useState([])
   const [filtroVinculosPlaca, setFiltroVinculosPlaca] = useState([])
+
+  // Exportação interna, importação em massa .xlsx e fila de triagem
+  const [exportandoFormato, setExportandoFormato] = useState('')
+  const [mensagemRelatorio, setMensagemRelatorio] = useState('')
+  const [previsaoImportacao, setPrevisaoImportacao] = useState(null)
+  const [itensTriagemFrota, setItensTriagemFrota] = useState([])
+  const [importandoMassa, setImportandoMassa] = useState(false)
 
   const isMaster = Boolean(perfil?.is_platform_owner)
   const cargoUpper = String(perfil?.cargo || perfil?.role || '').toUpperCase()
@@ -255,6 +295,11 @@ export default function PainelFrota({ perfil }) {
 
   const podeGerirSenha = podeGerirEstruturaFrota
   const podeEditarStatusOperacional = podeGerirEstruturaFrota || isRadioOperador
+
+  const instituicaoContextoFrotaId = useMemo(
+    () => (isMaster ? form.instituicao_id || instituicoes[0]?.id || null : perfil?.instituicao_id || null),
+    [isMaster, form.instituicao_id, instituicoes, perfil?.instituicao_id]
+  )
 
   const instituicoesOpcoesForm = useMemo(() => {
     if (isMaster) return instituicoes
@@ -696,6 +741,9 @@ export default function PainelFrota({ perfil }) {
     chipGrupo !== 'TODOS' ||
     escopoPool !== 'UF' ||
     modoProximidade !== 'NENHUM' ||
+    dataUnica !== '' ||
+    dataInicio !== '' ||
+    dataFim !== '' ||
     filtroStatuses.length > 0 ||
     filtroTipos.length > 0 ||
     filtroInstituicoes.length > 0 ||
@@ -712,6 +760,9 @@ export default function PainelFrota({ perfil }) {
     setModoProximidade('NENHUM')
     setLatAlvo('')
     setLngAlvo('')
+    setDataUnica('')
+    setDataInicio('')
+    setDataFim('')
     setFiltroStatuses([])
     setFiltroTipos([])
     setFiltroInstituicoes([])
@@ -767,6 +818,11 @@ export default function PainelFrota({ perfil }) {
       const cidade = (baseObj?.cidade || vtr.cidade || vtr.base_cidade || '').toUpperCase()
       const estado = (baseObj?.uf || vtr.estado || '').toUpperCase()
       const status = (vtr.status || '').toUpperCase()
+      const dataVtrIso = extrairChaveDataIso(vtr)
+
+      if (dataUnica && dataVtrIso !== dataUnica) return false
+      if (dataInicio && (!dataVtrIso || dataVtrIso < dataInicio)) return false
+      if (dataFim && (!dataVtrIso || dataVtrIso > dataFim)) return false
 
       if (termo) {
         const match =
@@ -809,6 +865,9 @@ export default function PainelFrota({ perfil }) {
     viaturas,
     buscaTexto,
     chipGrupo,
+    dataUnica,
+    dataInicio,
+    dataFim,
     filtroStatuses,
     filtroTipos,
     filtroInstituicoes,
@@ -878,6 +937,224 @@ export default function PainelFrota({ perfil }) {
     regionais,
     pontoReferenciaProximidade,
   ])
+
+  const filtrosResumoTexto = useMemo(() => {
+    const partes = []
+    if (buscaTexto.trim()) partes.push(`Busca="${buscaTexto.trim()}"`)
+    if (chipGrupo !== 'TODOS') partes.push(`Grupo=${chipGrupo}`)
+    if (dataUnica) partes.push(`Data=${dataUnica}`)
+    if (dataInicio || dataFim) partes.push(`Período=${dataInicio || 'Início'} a ${dataFim || 'Fim'}`)
+    if (filtroStatuses.length > 0) partes.push(`Status=${filtroStatuses.join(', ')}`)
+    if (filtroTipos.length > 0) partes.push(`Tipo=${filtroTipos.join(', ')}`)
+    if (filtroInstituicoes.length > 0) partes.push(`Instituição=${filtroInstituicoes.join(', ')}`)
+    if (filtroRegionais.length > 0) partes.push(`Regional=${filtroRegionais.join(', ')}`)
+    if (filtroBases.length > 0) partes.push(`Base=${filtroBases.join(', ')}`)
+    if (filtroCidades.length > 0) partes.push(`Cidade=${filtroCidades.join(', ')}`)
+    if (filtroEstados.length > 0) partes.push(`UF=${filtroEstados.join(', ')}`)
+    if (filtroVinculosPlaca.length > 0) partes.push(`Placa=${filtroVinculosPlaca.join(', ')}`)
+    if (escopoPool !== 'UF') partes.push(`EscopoPool=${escopoPool}`)
+    if (modoProximidade !== 'NENHUM') partes.push(`Proximidade=${modoProximidade}`)
+    return partes.length > 0 ? partes.join(' | ') : 'TODOS OS REGISTROS'
+  }, [
+    buscaTexto,
+    chipGrupo,
+    dataUnica,
+    dataInicio,
+    dataFim,
+    filtroStatuses,
+    filtroTipos,
+    filtroInstituicoes,
+    filtroRegionais,
+    filtroBases,
+    filtroCidades,
+    filtroEstados,
+    filtroVinculosPlaca,
+    escopoPool,
+    modoProximidade,
+  ])
+
+  const colunasRelatorioFrota = useMemo(
+    () => [
+      { chave: 'prefixo', rotulo: 'Prefixo' },
+      { chave: 'placa', rotulo: 'Placa' },
+      { chave: 'tipo', rotulo: 'Tipo' },
+      { chave: 'instituicao', rotulo: 'Instituição' },
+      { chave: 'base', rotulo: 'Base' },
+      { chave: 'cidade_uf', rotulo: 'Cidade / UF' },
+      { chave: 'km_atual', rotulo: 'KM Atual' },
+      { chave: 'status_operacional', rotulo: 'Status Operacional' },
+      { chave: 'ativo', rotulo: 'Ativo' },
+      { chave: 'atualizado_em', rotulo: 'Atualizado Em' },
+    ],
+    []
+  )
+
+  const linhasRelatorioFrota = useMemo(() => {
+    return viaturasFiltradas.map((vtr) => {
+      const infoOp = obterInfoOperacionalVtr(vtr)
+      const cidade = vtr.cidade || vtr.base_cidade || ''
+      const uf = vtr.estado || ''
+      return {
+        prefixo: vtr.prefixo || '—',
+        placa: vtr.veiculo?.placa || vtr.placa || 'S/P',
+        tipo: vtr.tipo || '—',
+        instituicao: infoOp.origemLabel || '—',
+        base: infoOp.baseNome || '—',
+        cidade_uf: [cidade, uf].filter(Boolean).join(' - ') || '—',
+        km_atual: vtr.veiculo?.km_atual || vtr.km_atual || '0',
+        status_operacional: infoOp.statusExibicao,
+        ativo: vtr.ativo !== false ? 'SIM' : 'NÃO',
+        atualizado_em: vtr.atualizado_em
+          ? new Date(vtr.atualizado_em).toLocaleString('pt-BR')
+          : '—',
+      }
+    })
+  }, [viaturasFiltradas, mapaInstituicoes, mapaBases, vinculoPorViatura, plantaoPorViatura, pontoReferenciaProximidade])
+
+  async function handleExportarInterno(formato) {
+    setMensagemRelatorio('')
+    setExportandoFormato(formato)
+    try {
+      const params = {
+        titulo: 'Relatório Interno de Frota e Viaturas',
+        subtitulo: 'Controle operacional e cadastral de viaturas',
+        tabelaAuditoria: 'viaturas',
+        nomeArquivoBase: 'relatorio-frota-qth',
+        nomeAba: 'Frota',
+        colunas: colunasRelatorioFrota,
+        linhas: linhasRelatorioFrota,
+        filtrosResumo: filtrosResumoTexto,
+        perfil,
+      }
+      if (formato === 'CSV') await exportarRelatorioInternoCsv(params)
+      else if (formato === 'EXCEL') await exportarRelatorioInternoExcel(params)
+      else if (formato === 'WORD') await exportarRelatorioInternoWord(params)
+      else if (formato === 'PDF') await exportarRelatorioInternoPdfImpressao(params)
+      setMensagemRelatorio(`Relatório ${formato} exportado com ${linhasRelatorioFrota.length} registro(s).`)
+    } catch (err) {
+      setMensagemRelatorio(`Falha ao exportar ${formato}: ${err?.message || 'Erro inesperado'}`)
+    } finally {
+      setExportandoFormato('')
+    }
+  }
+
+  async function handleBaixarModeloFrota() {
+    setMensagemRelatorio('')
+    try {
+      await baixarModeloXlsxImportacao({ escopo: 'frota', perfil })
+      setMensagemRelatorio('Planilha modelo (.xlsx) de Frota baixada com validações e regras aplicadas.')
+    } catch (err) {
+      setMensagemRelatorio(`Erro ao gerar modelo .xlsx: ${err?.message || 'Erro inesperado'}`)
+    }
+  }
+
+  async function handleSelecionarArquivoXlsxFrota(e) {
+    const arquivo = e.target.files?.[0]
+    e.target.value = ''
+    if (!arquivo) return
+    setMensagemRelatorio('')
+    try {
+      const resultado = await lerEValidarArquivoXlsxMassa({ escopo: 'frota', arquivo })
+      setPrevisaoImportacao(resultado)
+      const itensFila = criarItensTriagemImportacao({
+        escopo: 'frota',
+        erros: resultado?.erros || [],
+        instituicaoIdContexto: instituicaoContextoFrotaId,
+      })
+      setItensTriagemFrota(itensFila)
+    } catch (err) {
+      setPrevisaoImportacao(null)
+      setItensTriagemFrota([])
+      setMensagemRelatorio(`Erro ao ler planilha .xlsx: ${err?.message || 'Arquivo inválido'}`)
+    }
+  }
+
+  async function handleConfirmarImportacaoMassaFrota() {
+    if (!previsaoImportacao || previsaoImportacao.validas.length === 0) return
+    const instPadraoId = isMaster
+      ? form.instituicao_id || instituicoes[0]?.id || null
+      : perfil?.instituicao_id || null
+
+    if (!instPadraoId) {
+      setMensagemRelatorio('Selecione ou vincule uma instituição antes de confirmar a importação em massa.')
+      return
+    }
+
+    setImportandoMassa(true)
+    setMensagemRelatorio('')
+    let inseridos = 0
+    let falhas = 0
+
+    for (const item of previsaoImportacao.validas) {
+      const d = item.dados
+      let veiculoId = null
+
+      if (d.placa) {
+        const { data: vecSalvo, error: errVec } = await supabase
+          .from('veiculos')
+          .upsert(
+            {
+              placa: d.placa,
+              km_atual: d.km_atual || '0',
+              atualizado_em: new Date().toISOString(),
+            },
+            { onConflict: 'placa' }
+          )
+          .select()
+          .single()
+
+        if (errVec || !vecSalvo) {
+          falhas += 1
+          continue
+        }
+        veiculoId = vecSalvo.id
+      }
+
+      const payloadInsert = {
+        prefixo: d.prefixo,
+        placa: d.placa,
+        veiculo_id: veiculoId,
+        instituicao_id: instPadraoId,
+        cadastrado_por_instituicao_id: instPadraoId,
+        tipo: d.tipo,
+        status: d.status,
+        estado: d.estado,
+        cidade: d.cidade,
+        base_cidade: d.cidade,
+        km_atual: d.km_atual || '0',
+        possui_app: d.recurso_externo ? false : d.possui_app,
+        compartilhado_pool: d.recurso_externo ? false : d.compartilhado_pool,
+        recurso_externo: d.recurso_externo,
+        ativo: d.ativo,
+      }
+
+      const { data: vtrCriada, error: errVtr } = await supabase
+        .from('viaturas')
+        .insert(payloadInsert)
+        .select()
+        .single()
+
+      if (errVtr) {
+        falhas += 1
+      } else {
+        inseridos += 1
+        await registrarAuditoria({
+          perfil,
+          tabela: 'viaturas',
+          registroId: vtrCriada?.id,
+          acao: 'IMPORTACAO_XLSX',
+          campo: 'VIATURA',
+          valorNovo: `${d.prefixo} (${d.placa || 'S/P'}) - ${d.tipo} (${d.cidade}/${d.estado})`,
+        })
+      }
+    }
+
+    setImportandoMassa(false)
+    setPrevisaoImportacao(null)
+    setItensTriagemFrota([])
+    setMensagemRelatorio(`Importação concluída: ${inseridos} viatura(s) cadastrada(s)${falhas > 0 ? `, ${falhas} falha(s)` : ''}.`)
+    buscarFrota()
+  }
 
   function handlePlacaChange(novaPlaca) {
     const placaUpper = novaPlaca.trim().toUpperCase()
@@ -955,7 +1232,7 @@ export default function PainelFrota({ perfil }) {
       return
     }
 
-    await registrarAuditoria({
+    const resAud = await registrarAuditoria({
       perfil,
       tabela: 'viaturas',
       registroId: vtr.id,
@@ -964,31 +1241,45 @@ export default function PainelFrota({ perfil }) {
       valorAnterior: String(vtr.ativo !== false),
       valorNovo: String(novoAtivo),
     })
+    if (!resAud.ok) {
+      alert('Status atualizado, mas houve falha ao registrar a auditoria.')
+    }
     buscarFrota()
   }
 
   async function handleAlterarStatusRapidoRadio(vtr, novoStatus) {
     if (!podeEditarStatusOperacional || !novoStatus) return
+    if (statusRapidoEmAndamentoId === vtr.id) return
     const statusLimpo = String(novoStatus).trim().toUpperCase()
-    const { error } = await supabase
-      .from('viaturas')
-      .update({
-        status: statusLimpo,
-        atualizado_em: new Date().toISOString(),
-      })
-      .eq('id', vtr.id)
+    if (statusLimpo === String(vtr.status || '').trim().toUpperCase()) return
 
-    if (!error) {
-      await registrarAuditoria({
-        perfil,
-        tabela: 'viaturas',
-        registroId: vtr.id,
-        acao: 'EDICAO',
-        campo: 'status',
-        valorAnterior: vtr.status || '',
-        valorNovo: statusLimpo,
-      })
-      buscarFrota()
+    setStatusRapidoEmAndamentoId(vtr.id)
+    try {
+      const { error } = await supabase
+        .from('viaturas')
+        .update({
+          status: statusLimpo,
+          atualizado_em: new Date().toISOString(),
+        })
+        .eq('id', vtr.id)
+
+      if (!error) {
+        const resAud = await registrarAuditoria({
+          perfil,
+          tabela: 'viaturas',
+          registroId: vtr.id,
+          acao: 'EDICAO',
+          campo: 'status',
+          valorAnterior: vtr.status || '',
+          valorNovo: statusLimpo,
+        })
+        if (!resAud.ok) {
+          alert('Status alterado, porém falhou o registro na trilha de auditoria.')
+        }
+        buscarFrota()
+      }
+    } finally {
+      setStatusRapidoEmAndamentoId(null)
     }
   }
 
@@ -1015,7 +1306,7 @@ export default function PainelFrota({ perfil }) {
       if (error) {
         setErro(`Erro ao atualizar status operacional: ${error.message}`)
       } else {
-        await registrarAlteracoesEmLote({
+        const resAud = await registrarAlteracoesEmLote({
           perfil,
           tabela: 'viaturas',
           registroId: editandoId,
@@ -1023,6 +1314,9 @@ export default function PainelFrota({ perfil }) {
           novo: payloadRadio,
           campos: ['status', 'possui_app'],
         })
+        if (!resAud.ok) {
+          setErro('Alteração salva, mas houve falha ao gravar auditoria.')
+        }
         cancelarEdicao()
         buscarFrota()
       }
@@ -1142,7 +1436,7 @@ export default function PainelFrota({ perfil }) {
       if (error) {
         setErro(`Erro ao atualizar viatura: ${error.message}`)
       } else {
-        await registrarAlteracoesEmLote({
+        const resAud = await registrarAlteracoesEmLote({
           perfil,
           tabela: 'viaturas',
           registroId: editandoId,
@@ -1164,6 +1458,9 @@ export default function PainelFrota({ perfil }) {
             'possui_app',
           ],
         })
+        if (!resAud.ok) {
+          setErro('Viatura atualizada, mas houve falha parcial na gravação da auditoria.')
+        }
         cancelarEdicao()
         buscarFrota()
       }
@@ -1330,6 +1627,7 @@ export default function PainelFrota({ perfil }) {
     const isAtivo = vtr.ativo !== false
     const ehExterno = Boolean(vtr.recurso_externo)
     const podeEditarEsteCard = podeEditarStatusOperacional && (isMaster || categoriaSecao !== 'POOL')
+    const bloqueadoPorConcorrencia = statusRapidoEmAndamentoId === vtr.id
 
     return (
       <div
@@ -1411,9 +1709,10 @@ export default function PainelFrota({ perfil }) {
           <div className="flex items-center gap-1.5">
             {isRadioOperador && !podeGerirEstruturaFrota && podeEditarEsteCard && (
               <select
+                disabled={bloqueadoPorConcorrencia}
                 value={String(vtr.status || 'DISPONIVEL').toUpperCase()}
                 onChange={(e) => handleAlterarStatusRapidoRadio(vtr, e.target.value)}
-                className="bg-qth-bg border border-slate-600 rounded-lg px-2 py-1 text-[10px] font-bold text-white uppercase focus:outline-none focus:border-qth-orange cursor-pointer"
+                className="bg-qth-bg border border-slate-600 rounded-lg px-2 py-1 text-[10px] font-bold text-white uppercase focus:outline-none focus:border-qth-orange cursor-pointer disabled:opacity-50"
                 title="Alterar status operacional"
               >
                 {STATUS_VTR.map((st) => (
@@ -1538,6 +1837,143 @@ export default function PainelFrota({ perfil }) {
           </div>
         </div>
       )}
+
+      {/* Barra de Exportação Interna e Importação em Massa (.xlsx) */}
+      <div className="bg-qth-card border border-slate-700/70 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-extrabold text-slate-300 uppercase flex items-center gap-1">
+            <Download className="w-3.5 h-3.5 text-qth-orange" />
+            Exportar ({linhasRelatorioFrota.length}):
+          </span>
+          <button
+            type="button"
+            disabled={Boolean(exportandoFormato)}
+            onClick={() => handleExportarInterno('CSV')}
+            className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+          >
+            <FileText className="w-3.5 h-3.5 text-sky-300" />
+            CSV
+          </button>
+          <button
+            type="button"
+            disabled={Boolean(exportandoFormato)}
+            onClick={() => handleExportarInterno('EXCEL')}
+            className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-300" />
+            EXCEL
+          </button>
+          <button
+            type="button"
+            disabled={Boolean(exportandoFormato)}
+            onClick={() => handleExportarInterno('WORD')}
+            className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+          >
+            <FileText className="w-3.5 h-3.5 text-blue-300" />
+            WORD
+          </button>
+          <button
+            type="button"
+            disabled={Boolean(exportandoFormato)}
+            onClick={() => handleExportarInterno('PDF')}
+            className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+          >
+            <Printer className="w-3.5 h-3.5 text-amber-300" />
+            PDF / IMPRIMIR
+          </button>
+        </div>
+
+        {podeGerirEstruturaFrota && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleBaixarModeloFrota}
+              className="bg-sky-950/70 hover:bg-sky-900 text-sky-200 border border-sky-500/40 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              BAIXAR MODELO .XLSX
+            </button>
+            <label className="bg-emerald-950/70 hover:bg-emerald-900 text-emerald-200 border border-emerald-500/40 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer">
+              <Upload className="w-3.5 h-3.5" />
+              IMPORTAR .XLSX
+              <input
+                type="file"
+                accept=".xlsx"
+                onChange={handleSelecionarArquivoXlsxFrota}
+                className="hidden"
+              />
+            </label>
+          </div>
+        )}
+
+        {mensagemRelatorio && (
+          <div className="w-full text-[11px] font-semibold text-sky-200 bg-slate-900/70 border border-slate-700 rounded-lg px-2.5 py-1.5">
+            {mensagemRelatorio}
+          </div>
+        )}
+
+        {previsaoImportacao && (
+          <div className="w-full bg-slate-900/90 border border-slate-600 rounded-xl p-3 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-extrabold text-white uppercase">
+                Prévia de Importação (.XLSX): {previsaoImportacao.validas.length} válida(s) •{' '}
+                <span className="text-red-400">{previsaoImportacao.erros.length} com erro</span>
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrevisaoImportacao(null)
+                    setItensTriagemFrota([])
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-slate-700 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  DESCARTAR
+                </button>
+                <button
+                  type="button"
+                  disabled={importandoMassa || previsaoImportacao.validas.length === 0}
+                  onClick={handleConfirmarImportacaoMassaFrota}
+                  className="px-3 py-1 rounded-lg bg-qth-green hover:bg-green-700 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  {importandoMassa
+                    ? 'IMPORTANDO...'
+                    : `CONFIRMAR CADASTRO (${previsaoImportacao.validas.length})`}
+                </button>
+              </div>
+            </div>
+
+            {previsaoImportacao.erros.length > 0 && (
+              <div className="max-h-28 overflow-y-auto bg-red-950/30 border border-red-500/40 rounded-lg p-2 space-y-1 text-[11px] text-red-200">
+                {previsaoImportacao.erros.map((er) => (
+                  <div key={er.linha}>
+                    <strong>Linha {er.linha}:</strong> {er.motivos.join(' ; ')}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {itensTriagemFrota.length > 0 && (
+          <div className="w-full">
+            <TriagemImportacaoMassa
+              escopo="frota"
+              itens={itensTriagemFrota}
+              perfil={perfil}
+              instituicaoIdContexto={instituicaoContextoFrotaId}
+              onAlterarItens={setItensTriagemFrota}
+              onItemSalvo={({ item, restantes }) => {
+                buscarFrota()
+                setMensagemRelatorio(
+                  `Linha ${item?.linha} da frota salva no banco (${restantes} pendente(s) na triagem).`
+                )
+              }}
+              onFechar={() => setItensTriagemFrota([])}
+            />
+          </div>
+        )}
+      </div>
 
       {/* Formulário de Cadastro / Edição */}
       {(podeGerirEstruturaFrota || (isRadioOperador && editandoId)) && (
@@ -1793,7 +2229,7 @@ export default function PainelFrota({ perfil }) {
         </form>
       )}
 
-      {/* Pesquisa Global, Proximidade e Filtros da Aba FROTA */}
+      {/* Pesquisa Global, Proximidade, Datas e Filtros da Aba FROTA */}
       <div className="bg-qth-card border border-slate-700/70 rounded-xl p-3.5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="relative flex-1 min-w-[220px]">
@@ -1832,6 +2268,41 @@ export default function PainelFrota({ perfil }) {
               </button>
             )}
           </div>
+        </div>
+
+        {/* Filtro por Data Única e Intervalo entre Datas */}
+        <div className="flex flex-wrap items-center gap-3 bg-qth-bg/65 border border-slate-700/70 rounded-lg px-3 py-2 text-xs">
+          <span className="text-[10px] font-extrabold text-sky-300 uppercase flex items-center gap-1">
+            <Calendar className="w-3.5 h-3.5" />
+            Data / Período:
+          </span>
+          <label className="flex items-center gap-1.5 text-[11px] text-slate-300 font-semibold">
+            <span>Data única:</span>
+            <input
+              type="date"
+              value={dataUnica}
+              onChange={(e) => setDataUnica(e.target.value)}
+              className="bg-qth-card border border-slate-600 rounded-lg px-2 py-1 text-[11px] text-white focus:outline-none focus:border-qth-orange"
+            />
+          </label>
+          <label className="flex items-center gap-1.5 text-[11px] text-slate-300 font-semibold">
+            <span>De:</span>
+            <input
+              type="date"
+              value={dataInicio}
+              onChange={(e) => setDataInicio(e.target.value)}
+              className="bg-qth-card border border-slate-600 rounded-lg px-2 py-1 text-[11px] text-white focus:outline-none focus:border-qth-orange"
+            />
+          </label>
+          <label className="flex items-center gap-1.5 text-[11px] text-slate-300 font-semibold">
+            <span>Até:</span>
+            <input
+              type="date"
+              value={dataFim}
+              onChange={(e) => setDataFim(e.target.value)}
+              className="bg-qth-card border border-slate-600 rounded-lg px-2 py-1 text-[11px] text-white focus:outline-none focus:border-qth-orange"
+            />
+          </label>
         </div>
 
         {/* Barra de Ordenação por Proximidade (Lat/Lng das Bases) */}

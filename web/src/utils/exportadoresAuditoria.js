@@ -26,16 +26,36 @@ function baixarBlob(conteudo, nomeArquivo, mimeType) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
+function formatarConselhoAuditor(auditor) {
+  if (!auditor) return ''
+  const crmNum = String(auditor.crm_numero || '').trim().toUpperCase()
+  const crmUf = String(auditor.crm_uf || '').trim().toUpperCase()
+  const corenNum = String(auditor.coren_numero || '').trim().toUpperCase()
+  const corenUf = String(auditor.coren_uf || '').trim().toUpperCase()
+
+  const partes = []
+  if (crmNum && crmUf) partes.push(`CRM ${crmNum}/${crmUf}`)
+  else if (crmNum) partes.push(`CRM ${crmNum}`)
+
+  if (corenNum && corenUf) partes.push(`COREN ${corenNum}/${corenUf}`)
+  else if (corenNum) partes.push(`COREN ${corenNum}`)
+
+  return partes.join(' • ')
+}
+
 function montarCabecalhoRodapeTexto(auditor, filtrosResumo, geradoEmStr) {
+  const conselhoStr = formatarConselhoAuditor(auditor)
+  const conselhoTrecho = conselhoStr ? ` | CONSELHO: ${conselhoStr}` : ''
   const cabecalho = [
     'QTH LOGS — RELATÓRIO DE AUDITORIA OPERACIONAL (SOMENTE LEITURA)',
-    `GERADO POR: ${auditor?.nome || '—'} | CARGO: ${auditor?.cargo || '—'} | MATRÍCULA: ${auditor?.matricula || '—'} | E-MAIL: ${auditor?.email || '—'} | BASE: ${auditor?.base || '—'}`,
+    `GERADO POR: ${auditor?.nome || '—'} | CARGO: ${auditor?.cargo || '—'}${conselhoTrecho} | MATRÍCULA: ${auditor?.matricula || '—'} | E-MAIL: ${auditor?.email || '—'} | BASE: ${auditor?.base || '—'}`,
     `DATA/HORA DE EMISSÃO: ${geradoEmStr} | FILTROS: ${filtrosResumo || 'NENHUM'}`,
   ].join('\n')
 
-  const rodape = `DOCUMENTO GERADO EM MODO SOMENTE LEITURA POR ${auditor?.nome || '—'} (${auditor?.cargo || '—'}) • E-MAIL: ${auditor?.email || '—'} • EMISSÃO: ${geradoEmStr}`
+  const rodapeConselho = conselhoStr ? ` (${conselhoStr})` : ''
+  const rodape = `DOCUMENTO GERADO EM MODO SOMENTE LEITURA POR ${auditor?.nome || '—'} (${auditor?.cargo || '—'})${rodapeConselho} • E-MAIL: ${auditor?.email || '—'} • EMISSÃO: ${geradoEmStr}`
 
-  return { cabecalho, rodape }
+  return { cabecalho, rodape, conselhoStr }
 }
 
 function construirLinhasTabela(ocorrencias) {
@@ -190,7 +210,7 @@ export function exportarAuditoriaExcel({ ocorrencias, auditor, filtrosResumo }) 
 
 export function exportarAuditoriaWord({ ocorrencias, auditor, filtrosResumo }) {
   const geradoEmStr = new Date().toLocaleString('pt-BR')
-  const { rodape } = montarCabecalhoRodapeTexto(auditor, filtrosResumo, geradoEmStr)
+  const { rodape, conselhoStr } = montarCabecalhoRodapeTexto(auditor, filtrosResumo, geradoEmStr)
   const linhas = construirLinhasTabela(ocorrencias)
 
   const linhasHtml = linhas
@@ -208,6 +228,8 @@ export function exportarAuditoriaWord({ ocorrencias, auditor, filtrosResumo }) {
       </tr>`
     )
     .join('')
+
+  const conselhoHtml = conselhoStr ? ` • <strong>Conselho:</strong> ${escaparXml(conselhoStr)}` : ''
 
   const docHtml = `<!DOCTYPE html>
 <html xmlns:o="urn:schemas-microsoft-com:office:office"
@@ -228,7 +250,7 @@ export function exportarAuditoriaWord({ ocorrencias, auditor, filtrosResumo }) {
 <body>
   <div class="header-box">
     <strong>QTH LOGS — RELATÓRIO DE AUDITORIA (SOMENTE LEITURA)</strong><br/>
-    <strong>Auditor/Responsável:</strong> ${escaparXml(auditor?.nome)} (${escaparXml(auditor?.cargo)}) • <strong>Matrícula:</strong> ${escaparXml(auditor?.matricula)} • <strong>E-mail:</strong> ${escaparXml(auditor?.email)}<br/>
+    <strong>Auditor/Responsável:</strong> ${escaparXml(auditor?.nome)} (${escaparXml(auditor?.cargo)})${conselhoHtml} • <strong>Matrícula:</strong> ${escaparXml(auditor?.matricula)} • <strong>E-mail:</strong> ${escaparXml(auditor?.email)}<br/>
     <strong>Emitido em:</strong> ${escaparXml(geradoEmStr)} • <strong>Filtros:</strong> ${escaparXml(filtrosResumo || 'NENHUM')}
   </div>
   <table>
@@ -260,7 +282,9 @@ export function exportarAuditoriaWord({ ocorrencias, auditor, filtrosResumo }) {
 export async function gerarPdfAuditoriaAssinadoServidor({
   ocorrencias,
   ocorrenciaDetalhe,
+  rasSelecionada = null,
   filtrosResumo,
+  auditor = null,
 }) {
   const {
     data: { session },
@@ -284,7 +308,13 @@ export async function gerarPdfAuditoriaAssinadoServidor({
     body: JSON.stringify({
       ocorrenciaIds: (ocorrencias || []).map((o) => o.id),
       ocorrenciaDetalheId: ocorrenciaDetalhe?.id || null,
+      rasSelecionadaId: rasSelecionada?.id || null,
+      rasRecurso: rasSelecionada?.recurso || null,
+      rasPacienteKey: rasSelecionada?.pacienteKey || null,
+      rasPacienteLabel: rasSelecionada?.paciente || null,
+      rasDados: rasSelecionada?.dados || null,
       filtrosResumo,
+      auditorConselho: formatarConselhoAuditor(auditor) || null,
     }),
   })
 
@@ -298,8 +328,12 @@ export async function gerarPdfAuditoriaAssinadoServidor({
   const algoritmo = response.headers.get('X-Audit-Algo') || ''
   const codigo = response.headers.get('X-Audit-Code') || `AUD-${Date.now()}`
 
+  const sufixoIndividual = rasSelecionada
+    ? `-${String(rasSelecionada.recurso || 'REC').replace(/[^a-zA-Z0-9_-]/g, '_')}-${String(rasSelecionada.pacienteKey || 'PAC').replace(/[^a-zA-Z0-9_-]/g, '_')}`
+    : ''
+
   const pdfBlob = await response.blob()
-  baixarBlob(pdfBlob, `auditoria-qth-logs-${codigo}.pdf`, 'application/pdf')
+  baixarBlob(pdfBlob, `auditoria-qth-logs-${codigo}${sufixoIndividual}.pdf`, 'application/pdf')
 
   return {
     sha256,

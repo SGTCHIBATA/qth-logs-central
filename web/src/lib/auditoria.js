@@ -1,76 +1,167 @@
 import { supabase } from './supabase'
 
-export async function registrarAuditoria({
-    perfil,
-    tabela,
-    registroId,
-    acao,
-    campo,
-    valorAnterior = null,
-    valorNovo = null,
-}) {
-    if (!perfil) return
+function normalizarIdentidadePerfil(perfil) {
+  const usuarioId = perfil?.id || perfil?.usuario_id || null
+  const usuarioNome =
+    String(perfil?.nome_completo || perfil?.usuario_nome || perfil?.email || 'SISTEMA')
+      .trim()
+      .toUpperCase() || 'SISTEMA'
+  const usuarioCargo =
+    String(perfil?.cargo || perfil?.usuario_cargo || 'OPERACIONAL')
+      .trim()
+      .toUpperCase() || 'OPERACIONAL'
 
-    const nome = (perfil.nome || perfil.nome_completo || 'DESCONHECIDO').toUpperCase()
-    const cargo = (perfil.cargo || perfil.papel || 'SEM_CARGO').toUpperCase()
+  return {
+    usuarioId,
+    usuarioNome,
+    usuarioCargo,
+  }
+}
 
-    const { error } = await supabase.from('logs_auditoria').insert({
-        usuario_id: perfil.id,
-        usuario_nome: nome,
-        usuario_cargo: cargo,
-        tabela_afetada: tabela,
-        registro_id: registroId ? String(registroId) : null,
-        acao,
-        campo_alterado: campo,
-        valor_anterior: valorAnterior !== null && valorAnterior !== undefined ? String(valorAnterior) : null,
-        valor_novo: valorNovo !== null && valorNovo !== undefined ? String(valorNovo) : null,
-        origem: 'PAINEL_WEB',
-    })
-
-    if (error) {
-        console.error('Erro ao registrar auditoria:', error.message)
+function ordenarEstruturaJson(valor) {
+  if (Array.isArray(valor)) {
+    return valor.map(ordenarEstruturaJson)
+  }
+  if (valor && typeof valor === 'object') {
+    const ordenado = {}
+    for (const chave of Object.keys(valor).sort()) {
+      ordenado[chave] = ordenarEstruturaJson(valor[chave])
     }
+    return ordenado
+  }
+  return valor
+}
+
+export function serializarValorAuditoria(valor) {
+  if (valor === undefined || valor === null) return null
+  if (typeof valor === 'boolean') return valor ? 'true' : 'false'
+  if (typeof valor === 'number') return Number.isFinite(valor) ? String(valor) : null
+  if (Array.isArray(valor)) {
+    const itensLimpos = valor
+      .map((item) =>
+        item && typeof item === 'object'
+          ? JSON.stringify(ordenarEstruturaJson(item))
+          : String(item ?? '').trim()
+      )
+      .filter((item) => item.length > 0)
+    return itensLimpos.join(', ')
+  }
+  if (typeof valor === 'object') {
+    try {
+      return JSON.stringify(ordenarEstruturaJson(valor))
+    } catch {
+      return String(valor)
+    }
+  }
+  return String(valor)
+}
+
+function normalizarParaComparacao(valor) {
+  if (valor === undefined || valor === null) return ''
+  if (Array.isArray(valor)) {
+    return valor
+      .map((item) =>
+        item && typeof item === 'object'
+          ? JSON.stringify(ordenarEstruturaJson(item))
+          : String(item ?? '').trim().toUpperCase()
+      )
+      .filter(Boolean)
+      .sort()
+      .join('|')
+  }
+  if (typeof valor === 'object') {
+    try {
+      return JSON.stringify(ordenarEstruturaJson(valor))
+    } catch {
+      return String(valor).trim()
+    }
+  }
+  return String(valor).trim()
+}
+
+export async function registrarAuditoria({
+  perfil,
+  tabela,
+  registroId = null,
+  acao,
+  campo = 'REGISTRO',
+  valorAnterior = null,
+  valorNovo = null,
+  origem = 'PAINEL_WEB',
+}) {
+  try {
+    const { usuarioId, usuarioNome, usuarioCargo } = normalizarIdentidadePerfil(perfil)
+
+    const linha = {
+      usuario_id: usuarioId,
+      usuario_nome: usuarioNome,
+      usuario_cargo: usuarioCargo,
+      tabela_afetada: String(tabela || 'DESCONHECIDA').trim().toLowerCase(),
+      registro_id: registroId !== undefined && registroId !== null ? String(registroId) : null,
+      acao: String(acao || 'EVENTO').trim().toUpperCase(),
+      campo_alterado: String(campo || 'REGISTRO').trim(),
+      valor_anterior: serializarValorAuditoria(valorAnterior),
+      valor_novo: serializarValorAuditoria(valorNovo),
+      origem: String(origem || 'PAINEL_WEB').trim().toUpperCase(),
+    }
+
+    const { error } = await supabase.from('logs_auditoria').insert(linha)
+    if (error) {
+      console.error('[AUDITORIA] Falha ao gravar em logs_auditoria:', error.message, linha)
+      return { ok: false, error }
+    }
+    return { ok: true, error: null }
+  } catch (error) {
+    console.error('[AUDITORIA] Exceção inesperada ao registrar auditoria:', error)
+    return { ok: false, error }
+  }
 }
 
 export async function registrarAlteracoesEmLote({
-    perfil,
-    tabela,
-    registroId,
-    anterior,
-    novo,
-    campos,
+  perfil,
+  tabela,
+  registroId = null,
+  anterior = {},
+  novo = {},
+  campos = [],
+  acao = 'EDICAO',
+  origem = 'PAINEL_WEB',
 }) {
-    if (!perfil) return
+  const listaCampos =
+    Array.isArray(campos) && campos.length > 0
+      ? campos
+      : Array.from(new Set([...Object.keys(anterior || {}), ...Object.keys(novo || {})]))
 
-    const nome = (perfil.nome || perfil.nome_completo || 'DESCONHECIDO').toUpperCase()
-    const cargo = (perfil.cargo || perfil.papel || 'SEM_CARGO').toUpperCase()
+  const resultados = []
+  let houveFalha = false
 
-    const logs = []
+  for (const campo of listaCampos) {
+    if (campo === 'atualizado_em' || campo === 'updated_at') continue
 
-    for (const campo of campos) {
-        const valAnt = anterior?.[campo] ?? ''
-        const valNov = novo?.[campo] ?? ''
+    const valAntBruto = anterior?.[campo]
+    const valNovBruto = novo?.[campo]
 
-        if (String(valAnt) !== String(valNov)) {
-            logs.push({
-                usuario_id: perfil.id,
-                usuario_nome: nome,
-                usuario_cargo: cargo,
-                tabela_afetada: tabela,
-                registro_id: registroId ? String(registroId) : null,
-                acao: 'EDICAO',
-                campo_alterado: campo,
-                valor_anterior: String(valAnt),
-                valor_novo: String(valNov),
-                origem: 'PAINEL_WEB',
-            })
-        }
+    if (normalizarParaComparacao(valAntBruto) !== normalizarParaComparacao(valNovBruto)) {
+      const res = await registrarAuditoria({
+        perfil,
+        tabela,
+        registroId,
+        acao,
+        campo,
+        valorAnterior: valAntBruto,
+        valorNovo: valNovBruto,
+        origem,
+      })
+      resultados.push(res)
+      if (!res.ok) {
+        houveFalha = true
+      }
     }
+  }
 
-    if (logs.length > 0) {
-        const { error } = await supabase.from('logs_auditoria').insert(logs)
-        if (error) {
-            console.error('Erro ao registrar auditoria em lote:', error.message)
-        }
-    }
+  return {
+    ok: !houveFalha,
+    totalGravados: resultados.filter((r) => r.ok).length,
+    falhas: resultados.filter((r) => !r.ok),
+  }
 }

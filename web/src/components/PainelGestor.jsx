@@ -1,6 +1,19 @@
-import { useEffect, useState, useMemo } from 'react'
+import { useEffect, useState, useMemo, useRef } from 'react'
 import { supabase } from '../lib/supabase'
 import { registrarAuditoria, registrarAlteracoesEmLote } from '../lib/auditoria'
+import {
+  exportarRelatorioInternoCsv,
+  exportarRelatorioInternoExcel,
+  exportarRelatorioInternoWord,
+  exportarRelatorioInternoPdfImpressao,
+} from '../utils/exportadoresRelatoriosInternos'
+import {
+  baixarModeloXlsxImportacao,
+  lerEValidarArquivoXlsxMassa,
+  UFS_BRASIL,
+} from '../utils/importacaoXlsxMassa'
+import { criarItensTriagemImportacao } from '../utils/triagemImportacaoMassa'
+import TriagemImportacaoMassa from './TriagemImportacaoMassa'
 import SelectPesquisavel from './SelectPesquisavel'
 import FiltroMultiSelecao from './FiltroMultiSelecao'
 import cidadesData from '../data/cidades.json'
@@ -19,6 +32,12 @@ import {
   KeyRound,
   Eye,
   EyeOff,
+  Download,
+  Upload,
+  FileSpreadsheet,
+  FileText,
+  Printer,
+  Calendar,
 } from 'lucide-react'
 
 const TODOS_CARGOS = [
@@ -49,11 +68,137 @@ const FORM_NOVO_INICIAL = {
   email: '',
   cargo: '',
   funcao_vtr: '',
+  crm_numero: '',
+  crm_uf: '',
+  coren_numero: '',
+  coren_uf: '',
   base: '',
   municipio_lotacao: '',
   instituicao_id: '',
   viatura_atual_id: '',
   ativo: 'ATIVO',
+}
+
+function avaliarRequisitosConselho(cargo, funcaoVtr) {
+  const c = String(cargo || '').trim().toUpperCase()
+  const f = String(funcaoVtr || '').trim().toUpperCase()
+
+  const exigeCrm = c === 'MEDICO REGULADOR' || f === 'MEDICO'
+  const exigeCoren = f === 'ENFERMEIRO' || f === 'TECNICO'
+  const pedeCorenOpcional = !exigeCoren && c === 'TARM'
+
+  const mostrarCrm = exigeCrm
+  const mostrarCoren = exigeCoren || pedeCorenOpcional
+
+  return {
+    exigeCrm,
+    exigeCoren,
+    pedeCorenOpcional,
+    mostrarCrm,
+    mostrarCoren,
+  }
+}
+
+function extrairChaveDataIsoPerfil(usuario) {
+  const raw = usuario?.atualizado_em || usuario?.criado_em || ''
+  if (!raw) return ''
+  const dt = new Date(raw)
+  if (Number.isNaN(dt.getTime())) return String(raw).slice(0, 10)
+  const yyyy = dt.getFullYear()
+  const mm = String(dt.getMonth() + 1).padStart(2, '0')
+  const dd = String(dt.getDate()).padStart(2, '0')
+  return `${yyyy}-${mm}-${dd}`
+}
+
+function DropdownUfCompacto({
+  label,
+  valor,
+  onChange,
+  obrigatorio = false,
+  opcionalRotulo = '',
+  disabled = false,
+}) {
+  const [aberto, setAberto] = useState(false)
+  const containerRef = useRef(null)
+
+  useEffect(() => {
+    if (!aberto) return
+    function handleCliqueFora(e) {
+      if (containerRef.current && !containerRef.current.contains(e.target)) {
+        setAberto(false)
+      }
+    }
+    document.addEventListener('mousedown', handleCliqueFora)
+    return () => document.removeEventListener('mousedown', handleCliqueFora)
+  }, [aberto])
+
+  useEffect(() => {
+    if (disabled) setAberto(false)
+  }, [disabled])
+
+  const ufAtual = String(valor || '').trim().toUpperCase()
+
+  return (
+    <div ref={containerRef} className="relative">
+      <label className="block text-[11px] font-bold text-slate-300 mb-1 uppercase">
+        {label}{' '}
+        {obrigatorio ? (
+          <span className="text-qth-orange">*</span>
+        ) : opcionalRotulo ? (
+          opcionalRotulo
+        ) : null}
+      </label>
+
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => !disabled && setAberto((prev) => !prev)}
+        className="w-full bg-qth-card border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase flex items-center justify-between gap-2 disabled:opacity-60 focus:outline-none focus:border-qth-orange cursor-pointer"
+      >
+        <span className={ufAtual ? 'text-white' : 'text-slate-400'}>
+          {ufAtual || 'SELECIONE A UF'}
+        </span>
+        <ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition-transform ${aberto ? 'rotate-180' : ''}`} />
+      </button>
+
+      {aberto && !disabled && (
+        <div className="absolute z-30 mt-1 w-full bg-qth-card border border-slate-600 rounded-lg shadow-xl max-h-44 overflow-y-auto py-1">
+          {!obrigatorio && (
+            <button
+              type="button"
+              onClick={() => {
+                onChange('')
+                setAberto(false)
+              }}
+              className="w-full text-left px-3 py-1.5 text-xs font-semibold text-slate-400 hover:bg-slate-800 uppercase cursor-pointer"
+            >
+              — LIMPAR UF —
+            </button>
+          )}
+          {UFS_BRASIL.map((uf) => {
+            const selecionada = ufAtual === uf
+            return (
+              <button
+                key={uf}
+                type="button"
+                onClick={() => {
+                  onChange(uf)
+                  setAberto(false)
+                }}
+                className={`w-full text-left px-3 py-1.5 text-xs font-semibold uppercase cursor-pointer ${
+                  selecionada
+                    ? 'bg-qth-orange text-white font-bold'
+                    : 'text-slate-200 hover:bg-slate-800'
+                }`}
+              >
+                {uf}
+              </button>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
 }
 
 export default function PainelGestor({ perfilLogado }) {
@@ -79,14 +224,24 @@ export default function PainelGestor({ perfilLogado }) {
   const [erroNovo, setErroNovo] = useState('')
   const [sucessoNovo, setSucessoNovo] = useState('')
 
-  // Pesquisa global e filtros da aba GESTOR
+  // Pesquisa global, datas e filtros da aba GESTOR
   const [buscaTexto, setBuscaTexto] = useState('')
+  const [dataUnica, setDataUnica] = useState('')
+  const [dataInicio, setDataInicio] = useState('')
+  const [dataFim, setDataFim] = useState('')
   const [filtroCargos, setFiltroCargos] = useState([])
   const [filtroBases, setFiltroBases] = useState([])
   const [filtroMunicipios, setFiltroMunicipios] = useState([])
   const [filtroFuncoes, setFiltroFuncoes] = useState([])
   const [filtroViaturas, setFiltroViaturas] = useState([])
   const [filtroStatusContas, setFiltroStatusContas] = useState([])
+
+  // Exportação interna, importação em massa .xlsx e fila de triagem
+  const [exportandoFormato, setExportandoFormato] = useState('')
+  const [mensagemRelatorio, setMensagemRelatorio] = useState('')
+  const [previsaoImportacao, setPrevisaoImportacao] = useState(null)
+  const [itensTriagemGestor, setItensTriagemGestor] = useState([])
+  const [importandoMassa, setImportandoMassa] = useState(false)
 
   const [expandidoId, setExpandidoId] = useState(null)
   const [formEdit, setFormEdit] = useState({})
@@ -99,6 +254,14 @@ export default function PainelGestor({ perfilLogado }) {
   const [resetandoSenha, setResetandoSenha] = useState(false)
   const [erroResetSenha, setErroResetSenha] = useState('')
   const [sucessoResetSenha, setSucessoResetSenha] = useState('')
+
+  const instituicaoDestinoGestorId = useMemo(
+    () =>
+      isMaster
+        ? formNovo.instituicao_id || instituicaoLogadaId || null
+        : instituicaoLogadaId || null,
+    [isMaster, formNovo.instituicao_id, instituicaoLogadaId]
+  )
 
   const todasCidades = useMemo(() => {
     const lista = []
@@ -162,6 +325,16 @@ export default function PainelGestor({ perfilLogado }) {
     return v ? v.prefixo.toUpperCase() : ''
   }, [viaturasEscopo, formNovo.viatura_atual_id])
 
+  const reqNovo = useMemo(
+    () => avaliarRequisitosConselho(formNovo.cargo, formNovo.funcao_vtr),
+    [formNovo.cargo, formNovo.funcao_vtr]
+  )
+
+  const reqEdit = useMemo(
+    () => avaliarRequisitosConselho(formEdit.cargo, formEdit.funcao_vtr),
+    [formEdit.cargo, formEdit.funcao_vtr]
+  )
+
   useEffect(() => {
     buscarDados()
   }, [isMaster, instituicaoLogadaId])
@@ -212,6 +385,9 @@ export default function PainelGestor({ perfilLogado }) {
 
   const temFiltroAtivo =
     buscaTexto.trim() !== '' ||
+    dataUnica !== '' ||
+    dataInicio !== '' ||
+    dataFim !== '' ||
     filtroCargos.length > 0 ||
     filtroBases.length > 0 ||
     filtroMunicipios.length > 0 ||
@@ -221,6 +397,9 @@ export default function PainelGestor({ perfilLogado }) {
 
   function limparFiltros() {
     setBuscaTexto('')
+    setDataUnica('')
+    setDataInicio('')
+    setDataFim('')
     setFiltroCargos([])
     setFiltroBases([])
     setFiltroMunicipios([])
@@ -246,10 +425,19 @@ export default function PainelGestor({ perfilLogado }) {
       const municipio = (u.municipio_lotacao || '').toUpperCase()
       const cargo = (u.cargo || '').toUpperCase()
       const funcao = (u.funcao_vtr || '').toUpperCase()
+      const crmNum = (u.crm_numero || '').toUpperCase()
+      const crmUf = (u.crm_uf || '').toUpperCase()
+      const corenNum = (u.coren_numero || '').toUpperCase()
+      const corenUf = (u.coren_uf || '').toUpperCase()
       const prefixoVtr = u.viatura_atual_id
         ? mapaPrefixoPorId.get(u.viatura_atual_id) || ''
         : ''
       const statusConta = u.ativo === false ? 'INATIVO' : 'ATIVO'
+      const dataIso = extrairChaveDataIsoPerfil(u)
+
+      if (dataUnica && dataIso !== dataUnica) return false
+      if (dataInicio && (!dataIso || dataIso < dataInicio)) return false
+      if (dataFim && (!dataIso || dataIso > dataFim)) return false
 
       if (termo) {
         const matchTexto =
@@ -258,7 +446,11 @@ export default function PainelGestor({ perfilLogado }) {
           email.includes(termo) ||
           base.includes(termo) ||
           municipio.includes(termo) ||
-          prefixoVtr.includes(termo)
+          prefixoVtr.includes(termo) ||
+          crmNum.includes(termo) ||
+          crmUf.includes(termo) ||
+          corenNum.includes(termo) ||
+          corenUf.includes(termo)
         const matchCpf = termoDigitos.length > 0 && cpf.includes(termoDigitos)
         if (!matchTexto && !matchCpf) return false
       }
@@ -289,6 +481,9 @@ export default function PainelGestor({ perfilLogado }) {
     instituicaoLogadaId,
     perfilLogado?.id,
     buscaTexto,
+    dataUnica,
+    dataInicio,
+    dataFim,
     filtroCargos,
     filtroBases,
     filtroMunicipios,
@@ -297,6 +492,224 @@ export default function PainelGestor({ perfilLogado }) {
     filtroStatusContas,
     mapaPrefixoPorId,
   ])
+
+  const filtrosResumoGestor = useMemo(() => {
+    const partes = []
+    if (buscaTexto.trim()) partes.push(`Busca="${buscaTexto.trim()}"`)
+    if (dataUnica) partes.push(`Data=${dataUnica}`)
+    if (dataInicio || dataFim) partes.push(`Período=${dataInicio || 'Início'} a ${dataFim || 'Fim'}`)
+    if (filtroCargos.length > 0) partes.push(`Cargo=${filtroCargos.join(', ')}`)
+    if (filtroBases.length > 0) partes.push(`Base=${filtroBases.join(', ')}`)
+    if (filtroMunicipios.length > 0) partes.push(`Município=${filtroMunicipios.join(', ')}`)
+    if (filtroFuncoes.length > 0) partes.push(`Função=${filtroFuncoes.join(', ')}`)
+    if (filtroViaturas.length > 0) partes.push(`Viatura=${filtroViaturas.join(', ')}`)
+    if (filtroStatusContas.length > 0) partes.push(`Status=${filtroStatusContas.join(', ')}`)
+    return partes.length > 0 ? partes.join(' | ') : 'TODOS OS INTEGRANTES'
+  }, [
+    buscaTexto,
+    dataUnica,
+    dataInicio,
+    dataFim,
+    filtroCargos,
+    filtroBases,
+    filtroMunicipios,
+    filtroFuncoes,
+    filtroViaturas,
+    filtroStatusContas,
+  ])
+
+  const colunasRelatorioGestor = useMemo(
+    () => [
+      { chave: 'nome_completo', rotulo: 'Nome Completo' },
+      { chave: 'matricula', rotulo: 'Matrícula' },
+      { chave: 'cargo', rotulo: 'Cargo' },
+      { chave: 'funcao_vtr', rotulo: 'Função na VTR' },
+      { chave: 'conselho', rotulo: 'CRM / COREN' },
+      { chave: 'base', rotulo: 'Base' },
+      { chave: 'municipio_lotacao', rotulo: 'Município Lotação' },
+      { chave: 'viatura', rotulo: 'Viatura Atual' },
+      { chave: 'status', rotulo: 'Status Conta' },
+    ],
+    []
+  )
+
+  const linhasRelatorioGestor = useMemo(() => {
+    return perfisFiltrados.map((u) => {
+      const partesConselho = []
+      if (u.crm_numero || u.crm_uf) {
+        partesConselho.push(`CRM ${u.crm_numero || '—'}/${u.crm_uf || '—'}`)
+      }
+      if (u.coren_numero || u.coren_uf) {
+        partesConselho.push(`COREN ${u.coren_numero || '—'}/${u.coren_uf || '—'}`)
+      }
+      return {
+        nome_completo: (u.nome_completo || '—').toUpperCase(),
+        matricula: u.matricula || '—',
+        cargo: (u.cargo || '—').toUpperCase(),
+        funcao_vtr: (u.funcao_vtr || '—').toUpperCase(),
+        conselho: partesConselho.length > 0 ? partesConselho.join(' • ') : '—',
+        base: (u.base || '—').toUpperCase(),
+        municipio_lotacao: (u.municipio_lotacao || '—').toUpperCase(),
+        viatura: u.viatura_atual_id ? mapaPrefixoPorId.get(u.viatura_atual_id) || '—' : '—',
+        status: u.ativo === false ? 'INATIVO' : 'ATIVO',
+      }
+    })
+  }, [perfisFiltrados, mapaPrefixoPorId])
+
+  async function handleExportarGestor(formato) {
+    setMensagemRelatorio('')
+    setExportandoFormato(formato)
+    try {
+      const params = {
+        titulo: 'Relatório Interno de Equipes e Permissões',
+        subtitulo: 'Gestão operacional e cadastral de integrantes',
+        tabelaAuditoria: 'perfis',
+        nomeArquivoBase: 'relatorio-equipes-qth',
+        nomeAba: 'Equipes',
+        colunas: colunasRelatorioGestor,
+        linhas: linhasRelatorioGestor,
+        filtrosResumo: filtrosResumoGestor,
+        perfil: perfilLogado,
+      }
+      if (formato === 'CSV') await exportarRelatorioInternoCsv(params)
+      else if (formato === 'EXCEL') await exportarRelatorioInternoExcel(params)
+      else if (formato === 'WORD') await exportarRelatorioInternoWord(params)
+      else if (formato === 'PDF') await exportarRelatorioInternoPdfImpressao(params)
+      setMensagemRelatorio(`Relatório ${formato} exportado com ${linhasRelatorioGestor.length} integrante(s).`)
+    } catch (err) {
+      setMensagemRelatorio(`Falha ao exportar ${formato}: ${err?.message || 'Erro inesperado'}`)
+    } finally {
+      setExportandoFormato('')
+    }
+  }
+
+  async function handleBaixarModeloGestor() {
+    setMensagemRelatorio('')
+    try {
+      await baixarModeloXlsxImportacao({ escopo: 'gestor', perfil: perfilLogado })
+      setMensagemRelatorio('Planilha modelo (.xlsx) de Equipes baixada com validações e regras.')
+    } catch (err) {
+      setMensagemRelatorio(`Erro ao gerar modelo .xlsx: ${err?.message || 'Erro inesperado'}`)
+    }
+  }
+
+  async function handleSelecionarArquivoXlsxGestor(e) {
+    const arquivo = e.target.files?.[0]
+    e.target.value = ''
+    if (!arquivo) return
+    setMensagemRelatorio('')
+    try {
+      const resultado = await lerEValidarArquivoXlsxMassa({ escopo: 'gestor', arquivo })
+      setPrevisaoImportacao(resultado)
+      const itensFila = criarItensTriagemImportacao({
+        escopo: 'gestor',
+        erros: resultado?.erros || [],
+        instituicaoIdContexto: instituicaoDestinoGestorId,
+      })
+      setItensTriagemGestor(itensFila)
+    } catch (err) {
+      setPrevisaoImportacao(null)
+      setItensTriagemGestor([])
+      setMensagemRelatorio(`Erro ao ler planilha .xlsx: ${err?.message || 'Arquivo inválido'}`)
+    }
+  }
+
+  async function persistirIntegranteGestorNoBanco(payload) {
+    const matBase = payload.matricula || payload.cpf || String(Math.floor(10000 + Math.random() * 90000))
+    const { data: novoId, error: rpcError } = await supabase.rpc('criar_usuario_equipe', {
+      p_nome_completo: payload.nome_completo,
+      p_cargo: payload.cargo,
+      p_base: payload.base || '',
+      p_municipio_lotacao: payload.municipio_lotacao || '',
+      p_matricula: matBase,
+      p_cpf: payload.cpf || null,
+      p_email: payload.email || null,
+      p_funcao_vtr: payload.funcao_vtr || null,
+      p_viatura_atual_id: null,
+      p_ativo: payload.ativo !== false,
+    })
+
+    if (rpcError || !novoId) {
+      throw new Error(rpcError?.message || 'Falha ao criar usuário na equipe.')
+    }
+
+    const instDestino = payload.instituicao_id || instituicaoDestinoGestorId || null
+    const updatePayload = {
+      ...(instDestino ? { instituicao_id: instDestino } : {}),
+      crm_numero: payload.crm_numero || null,
+      crm_uf: payload.crm_uf || null,
+      coren_numero: payload.coren_numero || null,
+      coren_uf: payload.coren_uf || null,
+    }
+    await supabase.from('perfis').update(updatePayload).eq('id', novoId)
+
+    return {
+      id: novoId,
+      ...payload,
+      ...updatePayload,
+    }
+  }
+
+  async function handleConfirmarImportacaoMassaGestor() {
+    if (!previsaoImportacao || previsaoImportacao.validas.length === 0) return
+    const instDestinoId = instituicaoDestinoGestorId
+
+    if (!isMaster && !instDestinoId) {
+      setMensagemRelatorio('Seu usuário não está vinculado a uma instituição para importar equipes.')
+      return
+    }
+
+    setImportandoMassa(true)
+    setMensagemRelatorio('')
+    let criados = 0
+    let falhas = 0
+
+    for (const item of previsaoImportacao.validas) {
+      const d = item.dados
+      const matBase = d.matricula || d.cpf || String(Math.floor(10000 + Math.random() * 90000))
+      const { data: novoId, error: rpcError } = await supabase.rpc('criar_usuario_equipe', {
+        p_nome_completo: d.nome_completo,
+        p_cargo: d.cargo,
+        p_base: d.base || '',
+        p_municipio_lotacao: d.municipio_lotacao || '',
+        p_matricula: matBase,
+        p_cpf: d.cpf,
+        p_email: d.email,
+        p_funcao_vtr: d.funcao_vtr,
+        p_viatura_atual_id: null,
+        p_ativo: d.ativo,
+      })
+
+      if (rpcError || !novoId) {
+        falhas += 1
+      } else {
+        criados += 1
+        const updatePayload = {
+          ...(instDestinoId ? { instituicao_id: instDestinoId } : {}),
+          crm_numero: d.crm_numero || null,
+          crm_uf: d.crm_uf || null,
+          coren_numero: d.coren_numero || null,
+          coren_uf: d.coren_uf || null,
+        }
+        await supabase.from('perfis').update(updatePayload).eq('id', novoId)
+
+        await registrarAuditoria({
+          perfil: perfilLogado,
+          tabela: 'perfis',
+          registroId: novoId,
+          acao: 'IMPORTACAO_XLSX',
+          campo: 'USUARIO',
+          valorNovo: `${d.nome_completo} (${d.cargo}) - MAT: ${matBase}`,
+        })
+      }
+    }
+
+    setImportandoMassa(false)
+    setPrevisaoImportacao(null)
+    setItensTriagemGestor([])
+    setMensagemRelatorio(`Importação concluída: ${criados} integrante(s) criado(s)${falhas > 0 ? `, ${falhas} falha(s)` : ''}.`)
+    buscarDados()
+  }
 
   function alternarCard(u) {
     if (expandidoId === u.id) {
@@ -320,6 +733,10 @@ export default function PainelGestor({ perfilLogado }) {
       email: u.email || '',
       cargo: (u.cargo || '').toUpperCase(),
       funcao_vtr: (u.funcao_vtr || '').toUpperCase(),
+      crm_numero: (u.crm_numero || '').toUpperCase(),
+      crm_uf: (u.crm_uf || '').toUpperCase(),
+      coren_numero: (u.coren_numero || '').toUpperCase(),
+      coren_uf: (u.coren_uf || '').toUpperCase(),
       base: (u.base || '').toUpperCase(),
       municipio_lotacao: (u.municipio_lotacao || '').toUpperCase(),
       instituicao_id: u.instituicao_id || instituicaoLogadaId || '',
@@ -345,7 +762,7 @@ export default function PainelGestor({ perfilLogado }) {
   }
 
   async function handleConfirmarResetSenha(usuario) {
-    if (!podeResetarSenhaAlvo(usuario)) return
+    if (!podeResetarSenhaAlvo(usuario) || resetandoSenha) return
     setErroResetSenha('')
     setSucessoResetSenha('')
 
@@ -365,7 +782,7 @@ export default function PainelGestor({ perfilLogado }) {
       setErroResetSenha(`Erro ao resetar senha: ${error.message}`)
     } else {
       const nomeAlvo = (usuario.nome_completo || 'USUÁRIO').toUpperCase()
-      await registrarAuditoria({
+      const resAud = await registrarAuditoria({
         perfil: perfilLogado,
         tabela: 'perfis',
         registroId: usuario.id,
@@ -373,6 +790,9 @@ export default function PainelGestor({ perfilLogado }) {
         campo: 'RESET_SENHA_USUARIO',
         valorNovo: `Senha redefinida para ${nomeAlvo} (${(usuario.cargo || '').toUpperCase()})`,
       })
+      if (!resAud.ok) {
+        setErroResetSenha('Senha redefinida, mas houve falha ao gravar auditoria.')
+      }
       setSucessoResetSenha(
         `Senha de ${nomeAlvo} redefinida com sucesso. Nova senha definida: ${senhaDigitada}`
       )
@@ -390,6 +810,39 @@ export default function PainelGestor({ perfilLogado }) {
     const matriculaLimpa = formNovo.matricula.trim().toUpperCase()
     if (!matriculaLimpa) {
       setErroNovo('Informe a matrícula ou registro do integrante.')
+      return
+    }
+
+    const req = avaliarRequisitosConselho(formNovo.cargo, formNovo.funcao_vtr)
+    const crmNumeroLimpo = formNovo.crm_numero.trim().toUpperCase()
+    const crmUfLimpo = formNovo.crm_uf.trim().toUpperCase()
+    const corenNumeroLimpo = formNovo.coren_numero.trim().toUpperCase()
+    const corenUfLimpo = formNovo.coren_uf.trim().toUpperCase()
+
+    if (req.exigeCrm) {
+      if (!crmNumeroLimpo || !crmUfLimpo) {
+        setErroNovo('Informe o número do CRM e a UF obrigatórios para este perfil/função.')
+        return
+      }
+      if (!UFS_BRASIL.includes(crmUfLimpo)) {
+        setErroNovo('Selecione uma UF válida para o CRM.')
+        return
+      }
+    }
+
+    if (req.exigeCoren) {
+      if (!corenNumeroLimpo || !corenUfLimpo) {
+        setErroNovo('Informe o número do COREN e a UF obrigatórios para este perfil/função.')
+        return
+      }
+      if (!UFS_BRASIL.includes(corenUfLimpo)) {
+        setErroNovo('Selecione uma UF válida para o COREN.')
+        return
+      }
+    }
+
+    if (req.pedeCorenOpcional && corenUfLimpo && !UFS_BRASIL.includes(corenUfLimpo)) {
+      setErroNovo('Selecione uma UF válida para o COREN.')
       return
     }
 
@@ -432,12 +885,14 @@ export default function PainelGestor({ perfilLogado }) {
     if (rpcError || !novoId) {
       setErroNovo(`Erro ao criar conta: ${rpcError?.message || 'Verifique os dados.'}`)
     } else {
-      if (instituicaoDestinoId) {
-        await supabase
-          .from('perfis')
-          .update({ instituicao_id: instituicaoDestinoId })
-          .eq('id', novoId)
+      const updatePayload = {
+        ...(instituicaoDestinoId ? { instituicao_id: instituicaoDestinoId } : {}),
+        crm_numero: req.mostrarCrm ? crmNumeroLimpo || null : null,
+        crm_uf: req.mostrarCrm ? crmUfLimpo || null : null,
+        coren_numero: req.mostrarCoren ? corenNumeroLimpo || null : null,
+        coren_uf: req.mostrarCoren ? corenUfLimpo || null : null,
       }
+      await supabase.from('perfis').update(updatePayload).eq('id', novoId)
 
       await registrarAuditoria({
         perfil: perfilLogado,
@@ -461,59 +916,107 @@ export default function PainelGestor({ perfilLogado }) {
   }
 
   async function handleSalvarEdicao(usuario) {
+    if (salvandoEdicao) return
+
+    const req = avaliarRequisitosConselho(formEdit.cargo, formEdit.funcao_vtr)
+    const crmNumeroLimpo = (formEdit.crm_numero || '').trim().toUpperCase()
+    const crmUfLimpo = (formEdit.crm_uf || '').trim().toUpperCase()
+    const corenNumeroLimpo = (formEdit.coren_numero || '').trim().toUpperCase()
+    const corenUfLimpo = (formEdit.coren_uf || '').trim().toUpperCase()
+
+    if (req.exigeCrm) {
+      if (!crmNumeroLimpo || !crmUfLimpo) {
+        alert('Informe o número do CRM e a UF obrigatórios para este perfil/função.')
+        return
+      }
+      if (!UFS_BRASIL.includes(crmUfLimpo)) {
+        alert('Selecione uma UF válida para o CRM.')
+        return
+      }
+    }
+
+    if (req.exigeCoren) {
+      if (!corenNumeroLimpo || !corenUfLimpo) {
+        alert('Informe o número do COREN e a UF obrigatórios para este perfil/função.')
+        return
+      }
+      if (!UFS_BRASIL.includes(corenUfLimpo)) {
+        alert('Selecione uma UF válida para o COREN.')
+        return
+      }
+    }
+
+    if (req.pedeCorenOpcional && corenUfLimpo && !UFS_BRASIL.includes(corenUfLimpo)) {
+      alert('Selecione uma UF válida para o COREN.')
+      return
+    }
+
     setSalvandoEdicao(true)
 
-    const instituicaoFinalId = isMaster
-      ? formEdit.instituicao_id || usuario.instituicao_id || null
-      : instituicaoLogadaId || usuario.instituicao_id || null
+    try {
+      const instituicaoFinalId = isMaster
+        ? formEdit.instituicao_id || usuario.instituicao_id || null
+        : instituicaoLogadaId || usuario.instituicao_id || null
 
-    const payload = {
-      nome_completo: (formEdit.nome_completo || '').trim().toUpperCase(),
-      cpf: (formEdit.cpf || '').replace(/\D/g, '') || null,
-      matricula: (formEdit.matricula || '').trim().toUpperCase() || null,
-      email: (formEdit.email || '').trim().toLowerCase() || null,
-      cargo: (formEdit.cargo || '').trim().toUpperCase(),
-      funcao_vtr: (formEdit.funcao_vtr || '').trim().toUpperCase() || null,
-      base: (formEdit.base || '').trim().toUpperCase(),
-      municipio_lotacao: (formEdit.municipio_lotacao || '').trim().toUpperCase(),
-      instituicao_id: instituicaoFinalId,
-      viatura_atual_id: formEdit.viatura_atual_id || null,
-      ativo: formEdit.ativo !== 'INATIVO',
+      const payload = {
+        nome_completo: (formEdit.nome_completo || '').trim().toUpperCase(),
+        cpf: (formEdit.cpf || '').replace(/\D/g, '') || null,
+        matricula: (formEdit.matricula || '').trim().toUpperCase() || null,
+        email: (formEdit.email || '').trim().toLowerCase() || null,
+        cargo: (formEdit.cargo || '').trim().toUpperCase(),
+        funcao_vtr: (formEdit.funcao_vtr || '').trim().toUpperCase() || null,
+        crm_numero: req.mostrarCrm ? crmNumeroLimpo || null : null,
+        crm_uf: req.mostrarCrm ? crmUfLimpo || null : null,
+        coren_numero: req.mostrarCoren ? corenNumeroLimpo || null : null,
+        coren_uf: req.mostrarCoren ? corenUfLimpo || null : null,
+        base: (formEdit.base || '').trim().toUpperCase(),
+        municipio_lotacao: (formEdit.municipio_lotacao || '').trim().toUpperCase(),
+        instituicao_id: instituicaoFinalId,
+        viatura_atual_id: formEdit.viatura_atual_id || null,
+        ativo: formEdit.ativo !== 'INATIVO',
+      }
+
+      const { error } = await supabase
+        .from('perfis')
+        .update(payload)
+        .eq('id', usuario.id)
+
+      if (error) {
+        alert(`Erro ao atualizar usuário: ${error.message}`)
+      } else {
+        const resAud = await registrarAlteracoesEmLote({
+          perfil: perfilLogado,
+          tabela: 'perfis',
+          registroId: usuario.id,
+          anterior: usuario,
+          novo: payload,
+          campos: [
+            'nome_completo',
+            'cpf',
+            'matricula',
+            'email',
+            'cargo',
+            'funcao_vtr',
+            'crm_numero',
+            'crm_uf',
+            'coren_numero',
+            'coren_uf',
+            'base',
+            'municipio_lotacao',
+            'instituicao_id',
+            'viatura_atual_id',
+            'ativo',
+          ],
+        })
+        if (!resAud.ok) {
+          alert('Alterações salvas, mas houve falha parcial na gravação da auditoria.')
+        }
+        setExpandidoId(null)
+        buscarDados()
+      }
+    } finally {
+      setSalvandoEdicao(false)
     }
-
-    const { error } = await supabase
-      .from('perfis')
-      .update(payload)
-      .eq('id', usuario.id)
-
-    if (error) {
-      alert(`Erro ao atualizar usuário: ${error.message}`)
-    } else {
-      await registrarAlteracoesEmLote({
-        perfil: perfilLogado,
-        tabela: 'perfis',
-        registroId: usuario.id,
-        anterior: usuario,
-        novo: payload,
-        campos: [
-          'nome_completo',
-          'cpf',
-          'matricula',
-          'email',
-          'cargo',
-          'funcao_vtr',
-          'base',
-          'municipio_lotacao',
-          'instituicao_id',
-          'viatura_atual_id',
-          'ativo',
-        ],
-      })
-      setExpandidoId(null)
-      buscarDados()
-    }
-
-    setSalvandoEdicao(false)
   }
 
   async function handleExcluirUsuario(usuario) {
@@ -555,19 +1058,144 @@ export default function PainelGestor({ perfilLogado }) {
             Gestão de Equipes e Permissões
           </h2>
 
-          <button
-            type="button"
-            onClick={() => {
-              setMostrarFormNovo(!mostrarFormNovo)
-              setErroNovo('')
-              setSucessoNovo('')
-            }}
-            className="bg-qth-green hover:bg-green-700 text-white font-bold px-3 py-1.5 rounded-lg text-xs flex items-center gap-1.5 cursor-pointer transition-colors"
-          >
-            {mostrarFormNovo ? <X className="w-3.5 h-3.5" /> : <UserPlus className="w-3.5 h-3.5" />}
-            {mostrarFormNovo ? 'FECHAR' : 'NOVO USUÁRIO'}
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={Boolean(exportandoFormato)}
+              onClick={() => handleExportarGestor('CSV')}
+              className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <FileText className="w-3.5 h-3.5 text-sky-300" />
+              CSV
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(exportandoFormato)}
+              onClick={() => handleExportarGestor('EXCEL')}
+              className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-300" />
+              EXCEL
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(exportandoFormato)}
+              onClick={() => handleExportarGestor('WORD')}
+              className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <FileText className="w-3.5 h-3.5 text-blue-300" />
+              WORD
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(exportandoFormato)}
+              onClick={() => handleExportarGestor('PDF')}
+              className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <Printer className="w-3.5 h-3.5 text-amber-300" />
+              PDF / IMPRIMIR
+            </button>
+
+            <button
+              type="button"
+              onClick={handleBaixarModeloGestor}
+              className="bg-sky-950/70 hover:bg-sky-900 text-sky-200 border border-sky-500/40 px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              MODELO .XLSX
+            </button>
+            <label className="bg-emerald-950/70 hover:bg-emerald-900 text-emerald-200 border border-emerald-500/40 px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer">
+              <Upload className="w-3.5 h-3.5" />
+              IMPORTAR .XLSX
+              <input
+                type="file"
+                accept=".xlsx"
+                onChange={handleSelecionarArquivoXlsxGestor}
+                className="hidden"
+              />
+            </label>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMostrarFormNovo(!mostrarFormNovo)
+                setErroNovo('')
+                setSucessoNovo('')
+              }}
+              className="bg-qth-green hover:bg-green-700 text-white font-bold px-3 py-1.5 rounded-lg text-xs flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              {mostrarFormNovo ? <X className="w-3.5 h-3.5" /> : <UserPlus className="w-3.5 h-3.5" />}
+              {mostrarFormNovo ? 'FECHAR' : 'NOVO USUÁRIO'}
+            </button>
+          </div>
         </div>
+
+        {mensagemRelatorio && (
+          <div className="text-[11px] font-semibold text-sky-200 bg-slate-900/70 border border-slate-700 rounded-lg px-2.5 py-1.5">
+            {mensagemRelatorio}
+          </div>
+        )}
+
+        {previsaoImportacao && (
+          <div className="bg-slate-900/90 border border-slate-600 rounded-xl p-3 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-extrabold text-white uppercase">
+                Prévia de Importação (.XLSX): {previsaoImportacao.validas.length} válida(s) •{' '}
+                <span className="text-red-400">{previsaoImportacao.erros.length} com erro</span>
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrevisaoImportacao(null)
+                    setItensTriagemGestor([])
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-slate-700 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  DESCARTAR
+                </button>
+                <button
+                  type="button"
+                  disabled={importandoMassa || previsaoImportacao.validas.length === 0}
+                  onClick={handleConfirmarImportacaoMassaGestor}
+                  className="px-3 py-1 rounded-lg bg-qth-green hover:bg-green-700 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  {importandoMassa
+                    ? 'IMPORTANDO...'
+                    : `CONFIRMAR CADASTRO (${previsaoImportacao.validas.length})`}
+                </button>
+              </div>
+            </div>
+
+            {previsaoImportacao.erros.length > 0 && (
+              <div className="max-h-28 overflow-y-auto bg-red-950/30 border border-red-500/40 rounded-lg p-2 space-y-1 text-[11px] text-red-200">
+                {previsaoImportacao.erros.map((er) => (
+                  <div key={er.linha}>
+                    <strong>Linha {er.linha}:</strong> {er.motivos.join(' ; ')}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {itensTriagemGestor.length > 0 && (
+          <TriagemImportacaoMassa
+            escopo="gestor"
+            itens={itensTriagemGestor}
+            perfil={perfilLogado}
+            instituicaoIdContexto={instituicaoDestinoGestorId}
+            onPersistirRegistro={({ payload }) => persistirIntegranteGestorNoBanco(payload)}
+            onAlterarItens={setItensTriagemGestor}
+            onItemSalvo={({ item, restantes }) => {
+              buscarDados()
+              setMensagemRelatorio(
+                `Linha ${item?.linha} da equipe salva no banco (${restantes} pendente(s) na triagem).`
+              )
+            }}
+            onFechar={() => setItensTriagemGestor([])}
+          />
+        )}
 
         {/* Formulário Completo de Criação */}
         {mostrarFormNovo && (
@@ -657,6 +1285,61 @@ export default function PainelGestor({ perfilLogado }) {
                 onChange={(val) => setFormNovo({ ...formNovo, funcao_vtr: val })}
               />
 
+              {reqNovo.mostrarCrm && (
+                <>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1 uppercase">
+                      CRM <span className="text-qth-orange">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required={reqNovo.exigeCrm}
+                      placeholder="EX: 12345"
+                      value={formNovo.crm_numero}
+                      onChange={(e) =>
+                        setFormNovo({ ...formNovo, crm_numero: e.target.value.toUpperCase() })
+                      }
+                      className="w-full bg-qth-card border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase focus:outline-none focus:border-qth-orange"
+                    />
+                  </div>
+
+                  <DropdownUfCompacto
+                    label="UF CRM"
+                    obrigatorio={reqNovo.exigeCrm}
+                    valor={formNovo.crm_uf}
+                    onChange={(val) => setFormNovo({ ...formNovo, crm_uf: val })}
+                  />
+                </>
+              )}
+
+              {reqNovo.mostrarCoren && (
+                <>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1 uppercase">
+                      COREN {reqNovo.exigeCoren ? <span className="text-qth-orange">*</span> : '(Opcional)'}
+                    </label>
+                    <input
+                      type="text"
+                      required={reqNovo.exigeCoren}
+                      placeholder="EX: 67890"
+                      value={formNovo.coren_numero}
+                      onChange={(e) =>
+                        setFormNovo({ ...formNovo, coren_numero: e.target.value.toUpperCase() })
+                      }
+                      className="w-full bg-qth-card border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase focus:outline-none focus:border-qth-orange"
+                    />
+                  </div>
+
+                  <DropdownUfCompacto
+                    label="UF COREN"
+                    obrigatorio={reqNovo.exigeCoren}
+                    opcionalRotulo={reqNovo.exigeCoren ? '' : '(Opcional)'}
+                    valor={formNovo.coren_uf}
+                    onChange={(val) => setFormNovo({ ...formNovo, coren_uf: val })}
+                  />
+                </>
+              )}
+
               <SelectPesquisavel
                 label="Base"
                 opcoes={opcoesBases}
@@ -740,7 +1423,7 @@ export default function PainelGestor({ perfilLogado }) {
           </form>
         )}
 
-        {/* Pesquisa Global e Filtros da Aba GESTOR */}
+        {/* Pesquisa Global, Datas e Filtros da Aba GESTOR */}
         <div className="bg-qth-bg/70 border border-slate-700/80 rounded-xl p-3.5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="relative flex-1 min-w-[220px]">
@@ -779,6 +1462,40 @@ export default function PainelGestor({ perfilLogado }) {
                 </button>
               )}
             </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 bg-qth-card/70 border border-slate-700/70 rounded-lg px-3 py-2 text-xs">
+            <span className="text-[10px] font-extrabold text-sky-300 uppercase flex items-center gap-1">
+              <Calendar className="w-3.5 h-3.5" />
+              Data / Período:
+            </span>
+            <label className="flex items-center gap-1.5 text-[11px] text-slate-300 font-semibold">
+              <span>Data única:</span>
+              <input
+                type="date"
+                value={dataUnica}
+                onChange={(e) => setDataUnica(e.target.value)}
+                className="bg-qth-bg border border-slate-600 rounded-lg px-2 py-1 text-[11px] text-white focus:outline-none focus:border-qth-orange"
+              />
+            </label>
+            <label className="flex items-center gap-1.5 text-[11px] text-slate-300 font-semibold">
+              <span>De:</span>
+              <input
+                type="date"
+                value={dataInicio}
+                onChange={(e) => setDataInicio(e.target.value)}
+                className="bg-qth-bg border border-slate-600 rounded-lg px-2 py-1 text-[11px] text-white focus:outline-none focus:border-qth-orange"
+              />
+            </label>
+            <label className="flex items-center gap-1.5 text-[11px] text-slate-300 font-semibold">
+              <span>Até:</span>
+              <input
+                type="date"
+                value={dataFim}
+                onChange={(e) => setDataFim(e.target.value)}
+                className="bg-qth-bg border border-slate-600 rounded-lg px-2 py-1 text-[11px] text-white focus:outline-none focus:border-qth-orange"
+              />
+            </label>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
@@ -988,6 +1705,61 @@ export default function PainelGestor({ perfilLogado }) {
                           disabled={bloqueadoPorHierarquia}
                           onChange={(val) => setFormEdit({ ...formEdit, funcao_vtr: val })}
                         />
+
+                        {reqEdit.mostrarCrm && (
+                          <>
+                            <div>
+                              <label className="block text-[11px] font-bold text-slate-300 mb-1 uppercase">
+                                CRM <span className="text-qth-orange">*</span>
+                              </label>
+                              <input
+                                type="text"
+                                disabled={bloqueadoPorHierarquia}
+                                value={formEdit.crm_numero || ''}
+                                onChange={(e) =>
+                                  setFormEdit({ ...formEdit, crm_numero: e.target.value.toUpperCase() })
+                                }
+                                className="w-full bg-qth-card border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase disabled:opacity-60 focus:outline-none focus:border-qth-orange"
+                              />
+                            </div>
+
+                            <DropdownUfCompacto
+                              label="UF CRM"
+                              obrigatorio={reqEdit.exigeCrm}
+                              disabled={bloqueadoPorHierarquia}
+                              valor={formEdit.crm_uf || ''}
+                              onChange={(val) => setFormEdit({ ...formEdit, crm_uf: val })}
+                            />
+                          </>
+                        )}
+
+                        {reqEdit.mostrarCoren && (
+                          <>
+                            <div>
+                              <label className="block text-[11px] font-bold text-slate-300 mb-1 uppercase">
+                                COREN {reqEdit.exigeCoren ? <span className="text-qth-orange">*</span> : '(Opcional)'}
+                              </label>
+                              <input
+                                type="text"
+                                disabled={bloqueadoPorHierarquia}
+                                value={formEdit.coren_numero || ''}
+                                onChange={(e) =>
+                                  setFormEdit({ ...formEdit, coren_numero: e.target.value.toUpperCase() })
+                                }
+                                className="w-full bg-qth-card border border-slate-600 rounded-lg px-3 py-2 text-xs font-semibold text-white uppercase disabled:opacity-60 focus:outline-none focus:border-qth-orange"
+                              />
+                            </div>
+
+                            <DropdownUfCompacto
+                              label="UF COREN"
+                              obrigatorio={reqEdit.exigeCoren}
+                              opcionalRotulo={reqEdit.exigeCoren ? '' : '(Opcional)'}
+                              disabled={bloqueadoPorHierarquia}
+                              valor={formEdit.coren_uf || ''}
+                              onChange={(val) => setFormEdit({ ...formEdit, coren_uf: val })}
+                            />
+                          </>
+                        )}
 
                         <SelectPesquisavel
                           label="Base"
